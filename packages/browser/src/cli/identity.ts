@@ -1286,8 +1286,8 @@ Consent (from your own terminal only; read when the server starts):
                                   where pages are told they are, to sites --permissions lets ask;
                                   exit: where the proxy exits, and denied to every site without
                                   one. none (the default) leaves the system's
-  --window-color on|off           on: the window takes the identity's color, in Chrome and
-                                  Chrome for Testing. off (the default) removes it
+  --window-color on|off           on: the window and the Dock (macOS) take the identity's color, in
+                                  Chrome and Chrome for Testing. off (the default) removes it
 
 Your own extensions (from your own terminal only; loaded each time the agent's Chrome starts, not in login):
   --extension <folder>            add an unpacked Manifest V3 extension (an absolute path; up to
@@ -1581,9 +1581,11 @@ export async function set(c: Ctx, id: string, args: string[], io: Io): Promise<n
   if (sharing) io.out(`\n${sharing}`);
   for (const note of optInNotes(c, id, patch)) io.out(style(io).note("warn", note));
   if (patch.windowColor === null && current?.windowColor)
-    io.out(style(io).note("info", `the window color goes at the next start of browser-${id}`));
+    io.out(style(io).note("info", `the window color and the Dock tile go at the next start of browser-${id}`));
   if (patch.windowColor) {
-    io.out(style(io).note("info", `the window takes the identity's color at the next start of browser-${id}`));
+    io.out(
+      style(io).note("info", `the window and the Dock take the identity's color at the next start of browser-${id}`),
+    );
     for (const [level, note] of windowColorCaveats(settings, m.identityDir(id, io.env), process.platform, io.env))
       io.out(style(io).note(level, note));
   }

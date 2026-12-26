@@ -18,6 +18,7 @@ import { applyPermissions, permissionsEngineClash } from "./permissions.js";
 import { replaceStartupTab } from "./startup-tab.js";
 import { quietPasswordServices } from "./chrome-prefs.js";
 import { type WindowColorOutcome, identityWindowColor } from "./window-color.js";
+import { setDockTile } from "./dock-tile.js";
 import { identitySignInHosts } from "./session-cookies-summary.js";
 import {
   launchWithoutLastSessionTabs,
@@ -403,6 +404,7 @@ const chromeEngine: Engine = {
       };
       // A line about the window color goes to the log once, though a failed user agent check opens twice.
       const colorNotes = new Set<string>();
+      let windowShown: number | undefined;
       const open = async (options: typeof launchOptions) => {
         // Chrome rewrites its preferences when it exits; Firefox and WebKit have none of these.
         if (config.browser.browserName === "chromium") {
@@ -421,6 +423,7 @@ const chromeEngine: Engine = {
                 color,
               ),
           );
+          windowShown = color.shown;
           for (const note of color.notes) {
             if (colorNotes.has(note)) continue;
             colorNotes.add(note);
@@ -459,6 +462,14 @@ const chromeEngine: Engine = {
         );
       // Without the bar Chrome puts on its first tab for the launch switches (`startup-tab.ts`).
       await replaceStartupTab(context);
+      // On macOS, the Dock tile in the color the window shows, when it is turno's (`dock-tile.ts`).
+      // A headless Chrome has no window and no tile.
+      if (windowShown !== undefined && launchOptions.headless !== true)
+        await setDockTile(
+          () => browser.newBrowserCDPSession(),
+          windowShown & 0xffffff,
+          (l) => process.stderr.write(`turno-browser-mcp: ${l}\n`),
+        );
       try {
         // Before any page of the agent's asks: a prompt in a window waits for a person.
         await applyPermissions(context, geo.permissions);

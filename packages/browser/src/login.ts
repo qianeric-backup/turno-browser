@@ -14,6 +14,7 @@ import { readChromeMetadata } from "./network-chrome.js";
 import type { McpConfig } from "./upstream.js";
 import { quietPasswordServices } from "./chrome-prefs.js";
 import { type WindowColorOutcome, identityWindowColor } from "./window-color.js";
+import { setDockTile } from "./dock-tile.js";
 import { acquireRuntimeLock } from "./runtime-lock.js";
 import {
   launchWithoutLastSessionTabs,
@@ -194,6 +195,15 @@ export async function loginIdentity(id: string, options: LoginOptions = {}): Pro
     );
     // Before the tabs are watched: closing the first one must not read as the person leaving.
     await replaceStartupTab(ctx);
+    // On macOS, the Dock tile in the color the window shows, when it is turno's (`dock-tile.ts`).
+    if (color.shown !== undefined) {
+      const browser = ctx.browser();
+      await setDockTile(
+        () => (browser ? browser.newBrowserCDPSession() : Promise.reject(new Error("no browser connection"))),
+        color.shown & 0xffffff,
+        (l) => process.stderr.write(`${l}\n`),
+      );
+    }
     // The sign-in pages get the identity's permissions too: a prompt the person did not expect,
     // or a grant they meant to keep away from the identity, would differ from the agent's Chrome.
     try {

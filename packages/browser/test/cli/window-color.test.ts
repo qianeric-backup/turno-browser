@@ -28,10 +28,10 @@ it("set --window-color on is the person's only, show says so, another browser ge
   await expect(set(["--window-color", "blue"])).rejects.toThrow(/--window-color takes on or off/);
   const on = await set(["--window-color", "on"]);
   expect(on).toMatch(/window color +\w+ \(--window-color on\)/);
-  expect(on).toContain("the window takes the identity's color at the next start of browser-work");
+  expect(on).toContain("the window and the Dock take the identity's color at the next start of browser-work");
   expect(await set(["--browser", "edge", "--force"])).toContain("Microsoft Edge keeps its own");
   const off = await set(["--window-color", "off"], agent);
-  expect(off).toContain("the window color goes at the next start of browser-work");
+  expect(off).toContain("the window color and the Dock tile go at the next start of browser-work");
   expect(off).toContain("window color: off (default; only turno-browser");
   expect(api.checkIdentitySettings("work", sb.env).settings?.windowColor).toBeUndefined();
 });

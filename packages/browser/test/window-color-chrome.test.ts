@@ -3,10 +3,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { chromium } from "patchright-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setDockTile } from "../src/dock-tile.js";
 import { addIdentity, identityDir } from "../src/identities.js";
 import { identityStateDir } from "../src/ids.js";
-import { writeIdentitySettings } from "../src/settings.js";
+import { chromeEnv, writeIdentitySettings } from "../src/settings.js";
 import { windowColorOf } from "../src/window-color.js";
 import { chromeUnavailable, stopSandboxProcesses } from "./helpers/chrome.js";
 import { type Sandbox, sandbox } from "./helpers/sandbox.js";
@@ -69,5 +71,16 @@ describe.skipIf(reason !== undefined)(
       expect(theme()).toEqual([undefined, undefined]);
       expect(existsSync(record())).toBe(false);
     }, 90_000);
+
+    it("Chrome takes the Dock tile call (a no-op off macOS)", async () => {
+      const browser = await chromium.launch({ channel: "chrome", headless: true, env: chromeEnv(sb.env) });
+      const log = vi.fn();
+      try {
+        await setDockTile(() => browser.newBrowserCDPSession(), 0x19b6e6, log, "darwin");
+      } finally {
+        await browser.close();
+      }
+      expect(log).not.toHaveBeenCalled();
+    });
   },
 );
