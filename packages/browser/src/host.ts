@@ -1,3 +1,4 @@
+import { fastActionsSetting } from "./fast-actions.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -347,6 +348,7 @@ export interface HostOptions {
   snapshot?: SnapshotForm;
   /** `--nearest`: candidates under a "not found" error; default: `TURNO_BROWSER_NEAREST`, else off. */
   nearest?: boolean;
+  fastActions?: boolean;
 }
 
 export interface Host {
@@ -1224,6 +1226,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       snapshotForm: SnapshotForm;
       /** Candidates under a "not found" error (`nearest.ts`). */
       nearest: boolean;
+      fastActions: boolean;
       /** The server's own `--caps`, when given: then it is the whole list. */
       caps?: readonly string[];
       /** What the environment offers natural language actions (`act-chain.ts`). */
@@ -3994,7 +3997,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
           (moved ? errorResult(moved, json) : undefined) ??
           (launched.engine === "lightpanda"
             ? undefined
-            : await timed("guard", () => coveredBeforeCall(page, name, args, json)));
+            : await timed("guard", () => coveredBeforeCall(page, name, args, json, undefined, this.host.fastActions)));
         result =
           refused ??
           (await this.withCursor(running, name, page, () =>
@@ -4153,7 +4156,9 @@ class SessionBackend extends EventEmitter implements ServerBackend {
               (moved ? errorResult(moved, json) : undefined) ??
               (running.launched.engine === "lightpanda"
                 ? undefined
-                : await timed("guard", () => coveredBeforeCall(acted, name, args, json)));
+                : await timed("guard", () =>
+                    coveredBeforeCall(acted, name, args, json, undefined, this.host.fastActions),
+                  ));
             result =
               refused ??
               (await this.withCursor(running, name, acted, () =>
@@ -5786,6 +5791,7 @@ export function createHost(options: HostOptions): Host {
     pressure: options.memory ?? memoryPressureProbe(),
     snapshotForm: options.snapshot ?? snapshotForm(),
     nearest: options.nearest ?? nearestSetting(undefined),
+    fastActions: options.fastActions ?? fastActionsSetting(undefined),
     ...(given ? { caps: given } : {}),
     ...(live ? { live } : {}),
     ...(options.identity ? { identity: options.identity } : {}),
@@ -6120,6 +6126,7 @@ export async function runHost(
     live?: LiveFlags;
     /** `--nearest`, resolved with `TURNO_BROWSER_NEAREST` (`nearestSetting`). */
     nearest?: boolean;
+    fastActions?: boolean;
     /**
      * Serves the host instead of stdio or `--port` (`--background`). Such a server has no client
      * on stdin, so upstream's watchdog, which exits when stdin closes, is not installed.
@@ -6128,7 +6135,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live, nearest } = options;
+  const { identity, tuning, engineFlags, live, nearest, fastActions } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -6150,6 +6157,7 @@ export async function runHost(
       ...(engineFlags ? { engineFlags } : {}),
       ...(live ? { live } : {}),
       ...(nearest !== undefined ? { nearest } : {}),
+      ...(fastActions !== undefined ? { fastActions } : {}),
     });
     if (serveWith) await serveWith(host);
     else await serve(host);

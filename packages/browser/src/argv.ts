@@ -65,6 +65,7 @@ export interface BuiltArgv {
   live?: LiveFlags;
   /** `--nearest`, when given: candidates under a "not found" error (`nearest.ts`). */
   nearest?: "on" | "off";
+  fastActions?: "on" | "off";
   /** `--virtual-display`: start an Xvfb of the server's own where there is no display (`virtual-display.ts`). */
   virtualDisplay?: boolean;
 }
@@ -305,6 +306,23 @@ function extractNearest(args: string[]): { nearest?: "on" | "off"; rest: string[
   return nearest ? { nearest, rest } : { rest };
 }
 
+function extractFastActions(args: string[]): { fastActions?: "on" | "off"; rest: string[] } {
+  const rest: string[] = [];
+  let fastActions: "on" | "off" | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const given = valueAt(args, i, "--fast-actions");
+    if (!given) {
+      rest.push(args[i]!);
+      continue;
+    }
+    if (given.value !== "on" && given.value !== "off")
+      throw new Error(`--fast-actions must be "on" or "off", not "${given.value}"`);
+    fastActions = given.value;
+    i += given.used - 1;
+  }
+  return fastActions ? { fastActions, rest } : { rest };
+}
+
 /** Removes `--identity <id>` / `--identity=<id>` from args and returns the id. */
 export function extractIdentity(args: string[]): { identity?: string; rest: string[] } {
   const rest: string[] = [];
@@ -341,7 +359,7 @@ export function playwrightFlags(rawArgs: string[]): string[] {
   // A bridge (`--connect`) runs no browser: the background server it starts does.
   const own = rawArgs.some((a) => a === "--connect" || a.startsWith("--connect=")) ? [] : rawArgs;
   const afterTuning = extractTuning(extractIdentity(own).rest).rest;
-  const rest = extractLive(extractEngine(afterTuning).rest).rest;
+  const rest = extractFastActions(extractNearest(extractLive(extractEngine(afterTuning).rest).rest).rest).rest;
   const turno = [ALLOW_HTTP_IDENTITY, VIRTUAL_DISPLAY, "--background", "--background-idle"];
   const args = rest.filter((a, i) => !turno.includes(a.split("=")[0]!) && rest[i - 1] !== "--background-idle");
   if (!hasAny(args, EXTERNAL_BROWSER) && !hasFlag(args, "--browser")) args.push("--browser", "chrome");
@@ -354,7 +372,8 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
   const { tuning, rest: afterTuning } = extractTuning(afterIdentity);
   const { engineFlags, rest: afterEngine } = extractEngine(afterTuning);
   const { live, rest: afterLive } = extractLive(afterEngine);
-  const { nearest, rest } = extractNearest(afterLive);
+  const { nearest, rest: afterNearest } = extractNearest(afterLive);
+  const { fastActions, rest } = extractFastActions(afterNearest);
   // The live view's control socket and live.json belong to the identity's state folder.
   if (live && identity === undefined) throw new Error("--live and --live-wait apply only with --identity");
   const allowHttp = rest.includes(ALLOW_HTTP_IDENTITY);
@@ -369,6 +388,7 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
     ...(engineFlags ? { engineFlags } : {}),
     ...(live ? { live } : {}),
     ...(nearest ? { nearest } : {}),
+    ...(fastActions ? { fastActions } : {}),
     ...(virtualDisplay ? { virtualDisplay } : {}),
   };
   const otherEngine =
