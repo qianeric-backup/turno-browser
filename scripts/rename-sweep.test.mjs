@@ -42,6 +42,13 @@ test("skip whole files and preserve selected lines only", (t) => {
   const skipped = [
     "CHANGELOG.md",
     "pkg/CHANGELOG.md",
+    "apps/docs/content/releases/v1/index.mdx",
+    "apps/cli-site/content/releases/v1.mdx",
+    "apps/docs/content/blog/post.mdx",
+    "apps/cli-site/content/blog/post.es.mdx",
+    "apps/docs/public/blog/post/link.txt",
+    "apps/cli-site/app/(en)/blog/page.tsx",
+    "apps/docs/components/blog/link.tsx",
     ".changeset/a.md",
     "node_modules/a",
     "pkg/dist/a",

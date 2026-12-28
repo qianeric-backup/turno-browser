@@ -9,7 +9,7 @@ for (const arg of args) {
 }
 
 const excluded =
-  /(^|\/)(node_modules|dist|\.changeset)\/|(^|\/)(CHANGELOG\.md|[^/]+\.lockb?|pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json)$/;
+  /(^|\/)(node_modules|dist|blog|\.changeset)\/|(^|\/)(CHANGELOG\.md|[^/]+\.lockb?|pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json)$/;
 const reference =
   /((?:api\.)?scorecard\.dev\/(?:viewer\/?\?uri=|projects\/)github\.com\/)?wimo-dev\/turno(?![\p{L}\p{Nd}_-])/gu;
 
@@ -24,6 +24,7 @@ function preserve(file, line) {
 }
 
 function sweep(file) {
+  if (/^apps\/(docs|cli-site)\/content\/releases\//.test(file)) return;
   if (excluded.test(file) || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
   const bytes = readFileSync(file);
   if (bytes.includes(0)) return;
