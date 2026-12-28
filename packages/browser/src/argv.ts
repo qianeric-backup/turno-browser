@@ -359,7 +359,7 @@ export function playwrightFlags(rawArgs: string[]): string[] {
   // A bridge (`--connect`) runs no browser: the background server it starts does.
   const own = rawArgs.some((a) => a === "--connect" || a.startsWith("--connect=")) ? [] : rawArgs;
   const afterTuning = extractTuning(extractIdentity(own).rest).rest;
-  const rest = extractFastActions(extractNearest(extractLive(extractEngine(afterTuning).rest).rest).rest).rest;
+  const rest = extractFastActions(extractLive(extractEngine(afterTuning).rest).rest).rest;
   const turno = [ALLOW_HTTP_IDENTITY, VIRTUAL_DISPLAY, "--background", "--background-idle"];
   const args = rest.filter((a, i) => !turno.includes(a.split("=")[0]!) && rest[i - 1] !== "--background-idle");
   if (!hasAny(args, EXTERNAL_BROWSER) && !hasFlag(args, "--browser")) args.push("--browser", "chrome");
