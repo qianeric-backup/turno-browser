@@ -65,6 +65,8 @@ export interface BuiltArgv {
   live?: LiveFlags;
   /** `--nearest`, when given: candidates under a "not found" error (`nearest.ts`). */
   nearest?: "on" | "off";
+  /** `--strict-captures`, when given: no capture of a tab a secret went into (`capture-mask.ts`). */
+  strictCaptures?: "on" | "off";
   /** `--virtual-display`: start an Xvfb of the server's own where there is no display (`virtual-display.ts`). */
   virtualDisplay?: boolean;
 }
@@ -305,6 +307,24 @@ function extractNearest(args: string[]): { nearest?: "on" | "off"; rest: string[
   return nearest ? { nearest, rest } : { rest };
 }
 
+/** Removes `--strict-captures <on|off>` from args and returns its value, checked (`capture-mask.ts`). */
+function extractStrictCaptures(args: string[]): { strictCaptures?: "on" | "off"; rest: string[] } {
+  const rest: string[] = [];
+  let strictCaptures: "on" | "off" | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const given = valueAt(args, i, "--strict-captures");
+    if (!given) {
+      rest.push(args[i]!);
+      continue;
+    }
+    if (given.value !== "on" && given.value !== "off")
+      throw new Error(`--strict-captures must be "on" or "off", not "${given.value}"`);
+    strictCaptures = given.value;
+    i += given.used - 1;
+  }
+  return strictCaptures ? { strictCaptures, rest } : { rest };
+}
+
 /** Removes `--identity <id>` / `--identity=<id>` from args and returns the id. */
 export function extractIdentity(args: string[]): { identity?: string; rest: string[] } {
   const rest: string[] = [];
@@ -354,7 +374,8 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
   const { tuning, rest: afterTuning } = extractTuning(afterIdentity);
   const { engineFlags, rest: afterEngine } = extractEngine(afterTuning);
   const { live, rest: afterLive } = extractLive(afterEngine);
-  const { nearest, rest } = extractNearest(afterLive);
+  const { nearest, rest: afterNearest } = extractNearest(afterLive);
+  const { strictCaptures, rest } = extractStrictCaptures(afterNearest);
   // The live view's control socket and live.json belong to the identity's state folder.
   if (live && identity === undefined) throw new Error("--live and --live-wait apply only with --identity");
   const allowHttp = rest.includes(ALLOW_HTTP_IDENTITY);
@@ -369,6 +390,7 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
     ...(engineFlags ? { engineFlags } : {}),
     ...(live ? { live } : {}),
     ...(nearest ? { nearest } : {}),
+    ...(strictCaptures ? { strictCaptures } : {}),
     ...(virtualDisplay ? { virtualDisplay } : {}),
   };
   const otherEngine =

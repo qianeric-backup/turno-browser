@@ -79,6 +79,7 @@ import {
 } from "./agent-mcp.js";
 import { vaultItem, vaultSite, vaultSummary } from "./vault.js";
 import { NEAREST_MS, nearestSetting } from "./nearest.js";
+import { strictCapturesSetting } from "./capture-mask.js";
 
 /**
  * `turno browser doctor`: what a browser identity needs to work, one check per row,
@@ -189,6 +190,8 @@ export interface ServedIdentity {
   sharing?: string;
   /** `--nearest` in the server's args, else TURNO_BROWSER_NEAREST in its env (`nearest.ts`). */
   nearest?: string;
+  /** `--strict-captures` in the server's args, else TURNO_BROWSER_STRICT_CAPTURES in its env (`capture-mask.ts`). */
+  strictCaptures?: string;
   /** The server's arguments and environment, as mcp.toml gives them: login and the session commands read its config from them. */
   args?: readonly string[];
   env?: Readonly<Record<string, string>>;
@@ -517,7 +520,7 @@ function settingsFix(id: string, problem: string): string | undefined {
 }
 
 /**
- * The mcp.toml servers of an identity: one with `--nearest on` says so (an option that is on shows
+ * The mcp.toml servers of an identity: one with `--nearest on` or `--strict-captures on` says so (an option that is on shows
  * here), and one that lets several client sessions in (`exclusive = false`, one server for all
  * of them) on an identity that serves one session at a time is a warning: those sessions
  * silently share one current tab, and one agent's navigation replaces the page another is reading.
@@ -532,6 +535,11 @@ function servingRows(id: string, settings: IdentitySettings | undefined, servers
       out.push({
         level: "info",
         text: `[server.${server.name}] in mcp.toml lists the elements nearest to a target that is not on the page under its error (--nearest on): one page snapshot of at most ${NEAREST_MS} ms on that error`,
+      });
+    if (strictCapturesSetting(server.strictCaptures, {}))
+      out.push({
+        level: "info",
+        text: `[server.${server.name}] in mcp.toml takes no screenshot or PDF of a tab a secret went into while it shows that site (--strict-captures on)`,
       });
     if (server.scope === "session") continue;
     const sharing = server.sharing ?? settings?.sharing ?? byDefault;

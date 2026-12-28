@@ -150,6 +150,7 @@ export function servedIdentities(env: NodeJS.ProcessEnv): ServedIdentity[] {
     const sharing = flagValue(server.args, "--sharing");
     // The flag wins over the server's environment, as turno-browser-mcp reads them.
     const nearest = lastFlagValue(server.args, "--nearest") ?? server.env.TURNO_BROWSER_NEAREST;
+    const strictCaptures = lastFlagValue(server.args, "--strict-captures") ?? server.env.TURNO_BROWSER_STRICT_CAPTURES;
     // A value resolved when the server starts (keychain:, env:) is not known here.
     const env = Object.entries(server.env).filter(([, v]) => !isSecretRef(v));
     out.push({
@@ -159,6 +160,7 @@ export function servedIdentities(env: NodeJS.ProcessEnv): ServedIdentity[] {
       scope: server.scope,
       ...(sharing ? { sharing } : {}),
       ...(nearest ? { nearest } : {}),
+      ...(strictCaptures ? { strictCaptures } : {}),
       args: server.args,
       ...(env.length ? { env: Object.fromEntries(env) } : {}),
     });

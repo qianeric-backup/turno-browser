@@ -222,6 +222,14 @@ import { DEFAULT_STEP_WAIT_MS, type OpenStep, StepTable } from "./step-wait.js";
 import { type SnapshotForm, compactResultText, compactSnapshot, snapshotForm } from "./snapshot-compact.js";
 import { SnapshotDeltas } from "./snapshot-delta.js";
 import {
+  CaptureHolds,
+  STRICT_REFUSAL,
+  coverCaptures,
+  coveredLine,
+  strictCapturesSetting,
+  takeCovered,
+} from "./capture-mask.js";
+import {
   NEAREST_HEADING,
   NEAREST_MS,
   missingTarget,
@@ -347,6 +355,8 @@ export interface HostOptions {
   snapshot?: SnapshotForm;
   /** `--nearest`: candidates under a "not found" error; default: `TURNO_BROWSER_NEAREST`, else off. */
   nearest?: boolean;
+  /** `--strict-captures`: no capture of a tab a secret went into; default: `TURNO_BROWSER_STRICT_CAPTURES`, else off. */
+  strictCaptures?: boolean;
 }
 
 export interface Host {
@@ -1224,6 +1234,10 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       snapshotForm: SnapshotForm;
       /** Candidates under a "not found" error (`nearest.ts`). */
       nearest: boolean;
+      /** No screenshot or PDF of a tab a secret went into, while it shows that origin (`capture-mask.ts`). */
+      strictCaptures: boolean;
+      /** The tabs a secret went into, for `strictCaptures`. */
+      captureHolds: CaptureHolds;
       /** The server's own `--caps`, when given: then it is the whole list. */
       caps?: readonly string[];
       /** What the environment offers natural language actions (`act-chain.ts`). */
@@ -1645,6 +1659,13 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         // First, so the masking's own read of the fields runs inside the bounded snapshot.
         boundSnapshots(page, (frames) => this.noteSilentFrames(page, frames));
         maskSnapshots(page, (fields) => this.noteFields(page, fields));
+        // Every screenshot of it covers the fields with a value turno keeps out of results.
+        coverCaptures(page, {
+          check: (p) => {
+            if (this.host.strictCaptures && this.host.captureHolds.holds(p)) throw new Error(STRICT_REFUSAL);
+          },
+          hides: (value) => this.host.redactor.covers(value),
+        });
         // The origins of its blank and srcdoc frames, for deciding a dialog's message at once.
         this.host.guard.observe(page);
         if (chromium) this.chromiumPages.add(page);
@@ -1830,7 +1851,10 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       governor.start();
       if (identity) {
         const stats = runtimeReport(identity.id, identity.env);
-        stats.options(this.host.nearest ? ["nearest"] : []);
+        stats.options([
+          ...(this.host.nearest ? ["nearest"] : []),
+          ...(this.host.strictCaptures ? ["strict-captures"] : []),
+        ]);
         const tabs = governor;
         report = () => {
           const navigated = tabs.lastNavigation();
@@ -3997,7 +4021,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             : await timed("guard", () => coveredBeforeCall(page, name, args, json)));
         result =
           refused ??
-          (await this.withCursor(running, name, page, () =>
+          (await this.withCursor(running, name, page, json, () =>
             timed("action", () =>
               onPinned(pin, backend, () =>
                 // Attach mode: the tab after the call may be one of the person's that `afterCall` leaves alone.
@@ -4156,7 +4180,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
                 : await timed("guard", () => coveredBeforeCall(acted, name, args, json)));
             result =
               refused ??
-              (await this.withCursor(running, name, acted, () =>
+              (await this.withCursor(running, name, acted, json, () =>
                 timed("action", () =>
                   onPinned(pin, backend, () =>
                     this.backendCall(
@@ -4215,15 +4239,24 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     return { ...annotated, content: [{ ...first, text }, ...annotated.content.slice(1)] };
   }
 
-  /** A stock call, with the agent cursor hidden while it takes the model's screenshot. */
+  /**
+   * A stock call, with the agent cursor hidden while it takes the model's screenshot, and a line
+   * on the screenshot's result when it covers fields (`capture-mask.ts`).
+   */
   private async withCursor(
     running: Running,
     name: string,
     page: Page | undefined,
+    json: boolean,
     call: () => Promise<ToolResult>,
   ): Promise<ToolResult> {
-    if (!running.cursor || name !== "browser_take_screenshot") return await call();
-    return await running.cursor.hiddenDuring(page, call);
+    if (name !== "browser_take_screenshot") return await call();
+    takeCovered(page);
+    const result = running.cursor ? await running.cursor.hiddenDuring(page, call) : await call();
+    const kinds = takeCovered(page);
+    if (!kinds || result.isError) return result;
+    const line = coveredLine(kinds);
+    return withNote(result, `### Note\n${line}`, json, "covered", line);
   }
 
   /**
@@ -5757,7 +5790,11 @@ export function createHost(options: HostOptions): Host {
   const guard = new VaultGuard();
   const agentCode = new AgentCode();
   // A page the guard holds is one a value went into: a route with a body of its own stays off its site.
-  guard.onMark = (page) => agentCode.filled(page);
+  const captureHolds = new CaptureHolds();
+  guard.onMark = (page) => {
+    agentCode.filled(page);
+    captureHolds.mark(page);
+  };
   // A one-time code helper the variable names wrongly is said once as the server starts.
   const helperProblem = options.identity ? codeHelperState(options.identity.env).problem : undefined;
   if (helperProblem) process.stderr.write(`turno-browser-mcp: ${helperProblemNote(helperProblem)}\n`);
@@ -5786,6 +5823,8 @@ export function createHost(options: HostOptions): Host {
     pressure: options.memory ?? memoryPressureProbe(),
     snapshotForm: options.snapshot ?? snapshotForm(),
     nearest: options.nearest ?? nearestSetting(undefined),
+    strictCaptures: options.strictCaptures ?? strictCapturesSetting(undefined),
+    captureHolds,
     ...(given ? { caps: given } : {}),
     ...(live ? { live } : {}),
     ...(options.identity ? { identity: options.identity } : {}),
@@ -6120,6 +6159,8 @@ export async function runHost(
     live?: LiveFlags;
     /** `--nearest`, resolved with `TURNO_BROWSER_NEAREST` (`nearestSetting`). */
     nearest?: boolean;
+    /** `--strict-captures`, resolved with `TURNO_BROWSER_STRICT_CAPTURES` (`strictCapturesSetting`). */
+    strictCaptures?: boolean;
     /**
      * Serves the host instead of stdio or `--port` (`--background`). Such a server has no client
      * on stdin, so upstream's watchdog, which exits when stdin closes, is not installed.
@@ -6128,7 +6169,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live, nearest } = options;
+  const { identity, tuning, engineFlags, live, nearest, strictCaptures } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -6150,6 +6191,7 @@ export async function runHost(
       ...(engineFlags ? { engineFlags } : {}),
       ...(live ? { live } : {}),
       ...(nearest !== undefined ? { nearest } : {}),
+      ...(strictCaptures !== undefined ? { strictCaptures } : {}),
     });
     if (serveWith) await serveWith(host);
     else await serve(host);

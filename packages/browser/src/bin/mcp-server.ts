@@ -7,6 +7,7 @@ import { extractConnect, runConnect } from "../connect.js";
 import { engineChoice } from "../engine.js";
 import { lightpandaCookieJar, sweepOrphanLightpandas } from "../engine-lightpanda.js";
 import { runHost } from "../host.js";
+import { strictCapturesSetting } from "../capture-mask.js";
 import { nearestSetting } from "../nearest.js";
 import { watchStdinCalls } from "../last-used.js";
 import { installShutdownGuard, sweepOrphan } from "../lifecycle.js";
@@ -73,6 +74,8 @@ Playwright MCP flags --browser and --executable-path win over identity.json for 
                            whole page with full: true)
   TURNO_BROWSER_NEAREST=on
                            the same as --nearest on (the flag wins)
+  TURNO_BROWSER_STRICT_CAPTURES=on
+                           the same as --strict-captures on (the flag wins)
   TURNO_BROWSER_PAGE_SCRIPTS=on
                            also list browser_evaluate_page, which runs a function in the
                            page's own context (its globals and functions), where
@@ -125,6 +128,11 @@ Results:
                            page now with a similar role and name, each with its ref. Costs one
                            page snapshot of at most 500 ms on that error only; names come from
                            the snapshot, never what a field holds (default: off)
+  --strict-captures <on|off>
+                           on: no screenshot or PDF of a tab a vault value or a typed secret
+                           went into, while it shows that site; another site releases it.
+                           Either way, a screenshot covers each field with a password, a
+                           one-time code, a card number, a secret or a vault value (default: off)
 
 Engines (these flags win over the identity's identity.json; all off by default):
   --engine lightpanda      read mode: Lightpanda instead of Chrome, for reading pages
@@ -333,6 +341,7 @@ await runHost(built.args, {
   ...(built.engineFlags ? { engineFlags: built.engineFlags } : {}),
   ...(built.live ? { live: built.live } : {}),
   nearest: nearestSetting(built.nearest, identity?.env ?? process.env),
+  strictCaptures: strictCapturesSetting(built.strictCaptures, identity?.env ?? process.env),
   ...(background.background && identity
     ? {
         serve: async (host) => {
