@@ -31,8 +31,10 @@ afterEach(async () => {
   sb.cleanup();
 });
 
-async function startServer(refusal?: string): Promise<LiveServer> {
+async function startServer(refusal?: string, compact = false, log?: (line: string) => void): Promise<LiveServer> {
   const server = new LiveServer({
+    compact,
+    ...(log ? { log } : {}),
     identity: { id: "work", env: sb.env },
     policy: resolveLive({ enabled: true, wait: "5s" }),
     guard: new VaultGuard(),
@@ -84,6 +86,14 @@ async function signIn(port: number, id = "work"): Promise<string> {
 }
 
 describe("the live view server", () => {
+  it.each([true, false])("controls the startup banner with compact=%s", async (compact) => {
+    let banners = 0;
+    await startServer(undefined, compact, (line) => {
+      if (line.startsWith("live view on ")) banners++;
+    });
+    expect(banners).toBe(compact ? 0 : 1);
+  });
+
   it("listens on 127.0.0.1 and a private socket, and live.json holds no secret", async () => {
     const server = await startServer();
     const file = liveFilePath("work", sb.env);
