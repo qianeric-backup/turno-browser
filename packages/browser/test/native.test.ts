@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type NativeManifest, nativeHelper, nativePackageName, nativeTarget } from "../src/native.js";
@@ -141,6 +151,64 @@ describe("nativeHelper", () => {
     const other = join(sb.home, "other-cache");
     expect(run(install({ bytes: "wrong" }), { extractDir: other }).state).toBe("mismatch");
     expect(existsSync(other)).toBe(false);
+  });
+
+  it("reads the bytes again each time: a file of the same size and mtime with other bytes is refused", () => {
+    const dir = install();
+    const bin = join(dir, "bin", "turno-input");
+    utimesSync(bin, 1_700_000_000, 1_700_000_000);
+    expect(run(dir).state).toBe("ok");
+    writeFileSync(bin, BYTES.replace("ELF", "ELG"));
+    utimesSync(bin, 1_700_000_000, 1_700_000_000);
+    expect(run(dir)).toMatchObject({
+      state: "mismatch",
+      reason: `${bin} does not have the SHA-256 this release recorded`,
+    });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("reports a binary it cannot read as refused, without throwing", () => {
+    const dir = install({ mode: 0o111 });
+    const bin = join(dir, "bin", "turno-input");
+    expect(run(dir)).toEqual({
+      state: "mismatch",
+      target: "linux-x64",
+      path: bin,
+      reason: `${bin} cannot be read (EACCES)`,
+    });
+  });
+
+  it("never writes through a link planted where the copy goes, and refuses folders others can change", () => {
+    const dir = install();
+    const cache = join(sb.home, "cache", "turno", "native");
+    mkdirSync(join(cache, SHA), { recursive: true, mode: 0o700 });
+    chmodSync(join(sb.home, "cache"), 0o700);
+    const victim = join(sb.home, "victim");
+    writeFileSync(victim, "keep me");
+    symlinkSync(victim, join(cache, SHA, "turno-input"));
+    const copy = run(dir, { extractDir: cache });
+    expect(copy).toMatchObject({ state: "ok", path: join(cache, SHA, "turno-input") });
+    expect(readFileSync(victim, "utf8")).toBe("keep me");
+    expect(lstatSync(join(cache, SHA, "turno-input")).isSymbolicLink()).toBe(false);
+    // A folder open to others, or a link in place of a folder: refused, nothing copied.
+    chmodSync(join(cache, SHA), 0o755);
+    expect(run(dir, { extractDir: cache })).toMatchObject({
+      state: "mismatch",
+      reason: expect.stringContaining("is open to other users (mode 755)"),
+    });
+    const elsewhere = join(sb.home, "elsewhere");
+    mkdirSync(elsewhere, { mode: 0o700 });
+    const linked = join(sb.home, "linked", "turno");
+    mkdirSync(linked, { recursive: true, mode: 0o700 });
+    chmodSync(join(sb.home, "linked"), 0o700);
+    symlinkSync(elsewhere, join(linked, "native"));
+    expect(run(dir, { extractDir: join(linked, "native") })).toMatchObject({
+      state: "mismatch",
+      reason: expect.stringContaining("is not a folder"),
+    });
+    expect(run(dir, { extractDir: "relative/native" })).toMatchObject({
+      state: "mismatch",
+      reason: expect.stringContaining("is not an absolute path"),
+    });
   });
 
   it("finds no digest in a build from source, which writes no native.json", () => {

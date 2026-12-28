@@ -278,6 +278,13 @@ describe("browser doctor: Chrome and the system", () => {
       fix: expect.stringMatching(/^npm install --global turno-browser@\d/),
       manual: expect.stringContaining("turno-browser-native-linux-arm64"),
     });
+    const thrown = await linux(() => {
+      throw new Error("boom");
+    });
+    expect(find(thrown.checks, "system", /turno-input/)).toMatchObject({
+      level: "fail",
+      text: "turno-input refused: boom",
+    });
     // Only Linux has a turno-input package: no row elsewhere.
     expect(
       find((await doctor({ native: () => ({ state: "absent", reason: "-" }) })).checks, "system", /turno-input/),

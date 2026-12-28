@@ -8,11 +8,23 @@
 // The standalone executable holds the package in a read-only mount nothing can execute from, so
 // there the binary is copied to the user's cache, named by its digest, and that copy is checked
 // the same way each time.
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 
@@ -80,19 +92,18 @@ function defaultPackageDir(name: string): string | undefined {
   }
 }
 
-function sha256File(file: string): string {
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
-}
+const sha256Of = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-// The digest of a file only changes with its size or mtime; doctor and the input layer both ask.
-const digests = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
-
-function digestOf(file: string, size: number, mtimeMs: number): string {
-  const seen = digests.get(file);
-  if (seen && seen.size === size && seen.mtimeMs === mtimeMs) return seen.sha256;
-  const sha256 = sha256File(file);
-  digests.set(file, { size, mtimeMs, sha256 });
-  return sha256;
+/**
+ * The bytes of a file, or why they could not be read (gone, or unreadable to this user). Read
+ * each time with no cache: a file replaced by one of the same size and mtime must not pass.
+ */
+function readBytes(file: string): Buffer | string {
+  try {
+    return readFileSync(file);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+  }
 }
 
 /** Where turno-input is for this machine, and whether turno-browser may run it. */
@@ -127,12 +138,15 @@ export function nativeHelper(opts: NativeOptions = {}): NativeHelper {
   // copy gets its own mode, so the source's does not matter then.
   if (!extractDir && (st.mode & 0o111) === 0)
     return { state: "mismatch", target, path, reason: `${path} is not executable` };
-  const sha256 = digestOf(path, st.size, st.mtimeMs);
+  const bytes = readBytes(path);
+  if (typeof bytes === "string")
+    return { state: "mismatch", target, path, reason: `${path} cannot be read (${bytes})` };
+  const sha256 = sha256Of(bytes);
   if (sha256 !== want.sha256)
     return { state: "mismatch", target, path, reason: `${path} does not have the SHA-256 this release recorded` };
   if (!extractDir) return { state: "ok", target, path, version: pkg.version, sha256 };
   try {
-    return { state: "ok", target, path: extract(path, sha256, extractDir), version: pkg.version, sha256 };
+    return { state: "ok", target, path: extract(bytes, sha256, extractDir), version: pkg.version, sha256 };
   } catch (err) {
     return {
       state: "mismatch",
@@ -144,33 +158,77 @@ export function nativeHelper(opts: NativeOptions = {}): NativeHelper {
 }
 
 /**
- * The checked copy of `source` (whose digest is `sha256`) in `dir`/<sha256>/turno-input, mode
- * 700: kept when it still has that digest, written again otherwise. The new copy goes to a
- * temporary name first and is renamed into place, so a reader never sees half a file.
+ * A folder only this user can change: a real folder (not a link), owned by this user, with no
+ * group or other permission. Created with mode 700 when missing.
  */
-function extract(source: string, sha256: string, dir: string): string {
+function privateFolder(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) throw new Error(`${dir} belongs to another user`);
+  if (st.mode & 0o077) throw new Error(`${dir} is open to other users (mode ${(st.mode & 0o777).toString(8)})`);
+}
+
+/**
+ * The folder above `dir` that turno does not create (the cache root): a folder that another
+ * user cannot write to, unless it is sticky like /tmp, so the folders under it stay in place.
+ */
+function safeRoot(dir: string): void {
+  const st = statSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid && st.uid !== 0) throw new Error(`${dir} belongs to another user`);
+  if (st.mode & 0o022 && !(st.mode & 0o1000)) throw new Error(`${dir} can be written by other users`);
+}
+
+/** Whether `file` is this user's regular file (not a link), mode 700, holding `sha256`. */
+function goodCopy(file: string, sha256: string): boolean {
+  try {
+    const st = lstatSync(file);
+    const uid = process.getuid?.();
+    if (!st.isFile() || (st.mode & 0o777) !== 0o700 || (uid !== undefined && st.uid !== uid)) return false;
+  } catch {
+    return false;
+  }
+  const bytes = readBytes(file);
+  return typeof bytes !== "string" && sha256Of(bytes) === sha256;
+}
+
+/**
+ * The checked copy of `bytes` (whose digest is `sha256`) at `dir`/<sha256>/turno-input, mode 700:
+ * kept when it still is this user's file with that digest, written again otherwise. `dir`, its
+ * parent and the digest's folder must be private to this user (turno creates them so), and the
+ * folder above them must not be writable by others. The copy is written to a new file of a random
+ * name, opened exclusively without following links, then renamed into place, so a reader never
+ * sees half a file and a link planted there is never written through.
+ */
+function extract(bytes: Buffer, sha256: string, dir: string): string {
+  if (!isAbsolute(dir)) throw new Error(`${dir} is not an absolute path`);
   const folder = join(dir, sha256);
   const file = join(folder, "turno-input");
+  // The cache root may not exist yet on a new account: created private, like turno's own folders.
+  mkdirSync(dirname(dirname(dir)), { recursive: true, mode: 0o700 });
+  safeRoot(dirname(dirname(dir)));
+  for (const d of [dirname(dir), dir, folder]) privateFolder(d);
+  if (goodCopy(file, sha256)) return file;
+  const tmp = join(folder, `.turno-input-${process.pid}-${randomBytes(6).toString("hex")}`);
+  const fd = openSync(
+    tmp,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+    0o700,
+  );
   try {
-    const st = statSync(file);
-    if (st.isFile() && (st.mode & 0o777) === 0o700 && digestOf(file, st.size, st.mtimeMs) === sha256) return file;
-  } catch {
-    // Not there yet.
-  }
-  const bytes = readFileSync(source);
-  if (createHash("sha256").update(bytes).digest("hex") !== sha256)
-    throw new Error("the source changed while it was read");
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, bytes, { mode: 0o700 });
-    chmodSync(tmp, 0o700);
+    try {
+      writeFileSync(fd, bytes);
+      fchmodSync(fd, 0o700);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });
   }
-  const st = statSync(file);
-  if (digestOf(file, st.size, st.mtimeMs) !== sha256)
-    throw new Error(`${file} does not have the digest it was written with`);
+  if (!goodCopy(file, sha256)) throw new Error(`${file} does not hold what was written`);
   return file;
 }
