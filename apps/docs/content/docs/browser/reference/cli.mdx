@@ -104,8 +104,8 @@ Flags of every command
   --dry-run                     say what a command that writes would do, and do
                                 nothing
   --no-input                    never ask a question (also TURNO_NO_INPUT=1)
-  --compact-output auto|on|off  short plain text, auto in agent sessions
-                                (TURNO_BROWSER_COMPACT, default off)
+  --compact-output auto|on|off  short plain text, auto for agents outside a
+                                terminal (TURNO_BROWSER_COMPACT, default off)
   --color auto|always|never     colors in the output (also NO_COLOR,
                                 TURNO_COLOR)
   --version                     the turno-browser version
@@ -1319,7 +1319,7 @@ chrome-for-testing or a path; turno-browser set <id> --browser), else Google Chr
 Playwright MCP flags --browser and --executable-path win over identity.json for this server.
 
   --compact-output auto|on|off
-                           short plain text, auto in agent sessions
+                           short plain text, auto for agents outside a terminal
                            (TURNO_BROWSER_COMPACT, default off)
   --identity <id>          use the identity's saved profile (every agent session at once, each
                            in its own tabs, unless the identity's "sharing" is "session" or it
