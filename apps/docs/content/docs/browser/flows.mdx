@@ -17,6 +17,21 @@ element, the replay stops and reports the step, each locator and why it did not 
 that did not run and a fresh snapshot: the agent does that step itself and calls `browser_replay`
 again with `from` set to the next step.
 
+### Check a flow on save
+
+Enable `--verify-flows on` on the MCP server or set `TURNO_BROWSER_VERIFY_FLOWS=on`. The
+check is off by default. Saving a named recording or a taught flow writes the file first and
+then returns a report with verified, missing and unverified steps. Captured reads are checked
+alongside the saved steps.
+
+The check opens recorded web addresses in a temporary context, reads snapshots and targets,
+and checks waits. An extraction can run again with the configured model and the current
+page snapshot. The report keeps its status with the other checks. Action steps are marked
+unverified. A later navigation can establish a page for
+the next reads. The context uses a copy of the session state and allows HTTP reads only.
+Verification is skipped when the browser is unavailable or the server's navigation rules
+require the original context. Automatic session recordings are written as usual.
+
 ### The element must be the same one
 
 A locator that still finds one element is not proof that it is the recorded element: a button
