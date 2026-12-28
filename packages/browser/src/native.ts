@@ -17,7 +17,7 @@ import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 
 /** The platforms that have a turno-input package: `${process.platform}-${process.arch}`. */
-export const NATIVE_TARGETS = ["linux-x64", "linux-arm64"] as const;
+const NATIVE_TARGETS = ["linux-x64", "linux-arm64"] as const;
 export type NativeTarget = (typeof NATIVE_TARGETS)[number];
 
 /** dist/native.json: per target, the version and digest of the binary packed with this release. */
@@ -49,7 +49,7 @@ export interface NativeOptions {
 }
 
 /** Where the standalone executable copies turno-input: beside turno's compile cache. */
-export function nativeCacheDir(env: NodeJS.ProcessEnv = process.env): string {
+function nativeCacheDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), ".cache"), "turno", "native");
 }
 
