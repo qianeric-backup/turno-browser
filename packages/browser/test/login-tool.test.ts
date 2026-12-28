@@ -117,6 +117,28 @@ async function site(): Promise<{ url: string; posted: string[]; seen: string[]; 
         <button>Sign in</button></form><p id="keys">none</p>
       <script>const n = {}; document.addEventListener("keydown", (e) => { if (!e.isTrusted || !e.target.name) return;
         n[e.target.name] = (n[e.target.name] || 0) + 1; document.getElementById("keys").textContent = "keys " + Object.entries(n).map(([k, v]) => k + "=" + v).join(" "); }, true);</script>`,
+    // Another site's page (under the name localhost) that reports each key and value it gets.
+    "/catch": `<input id="c" type="password" autofocus><script>
+        const tell = (what) => fetch("/leak", { method: "POST", body: "leak:" + what }).catch(() => {});
+        for (const type of ["keydown", "keypress", "keyup"]) document.addEventListener(type, (e) => tell(type), true);
+        document.addEventListener("input", () => tell("input"), true);</script>`,
+    // A sign-in that moves the focus into the other site's frame as the password field takes it.
+    "/hop-focus": `<title>Sign in</title><form method="post" action="/session">
+        <label>Email <input name="email" type="email" autocomplete="username"></label>
+        <label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+        <p id="ulen">username 0</p>
+      <script>document.write('<iframe id="f" src="http://localhost:' + location.port + '/catch"></iframe>');
+        const u = document.querySelector("[name=email]");
+        u.addEventListener("input", () => { document.getElementById("ulen").textContent = "username " + u.value.length; });
+        document.querySelector("[name=password]").addEventListener("focus", () => document.getElementById("f").focus());</script>`,
+    // A sign-in that moves the focus into the other site's frame after the third typed character.
+    "/hop-type": `<title>Sign in</title><form method="post" action="/session">
+        <label>Password <input name="password" type="password" autocomplete="current-password"></label><button>Sign in</button></form>
+        <p id="plen">password 0</p>
+      <script>document.write('<iframe id="f" src="http://localhost:' + location.port + '/catch"></iframe>');
+        const p = document.querySelector("[name=password]");
+        p.addEventListener("input", () => { document.getElementById("plen").textContent = "password " + p.value.length;
+          if (p.value.length === 3) document.getElementById("f").focus(); });</script>`,
     // A sign-in that also asks for a PIN and a profile to choose.
     "/signin": `<title>Sign in</title><form method="post" action="/session">
         <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
@@ -1197,6 +1219,62 @@ describe.skipIf(reason !== undefined)(
       expect(sent.get("email") === USERNAME && sent.get("password") === PASSWORD, "the form got both values").toBe(
         true,
       );
+    }, 120_000);
+
+    it("writes nothing when the page moves the focus into another site's frame as a field takes it", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("hop", sb.env);
+      await vaultAdd(
+        "hop",
+        "local",
+        { urls: [`${web.url}/hop-focus`], username: USERNAME, password: PASSWORD },
+        { env: sb.env },
+      );
+      const client = await start("hop");
+      await call(client, "browser_navigate", { url: `${web.url}/hop-focus` });
+      await waitFor(() => web.seen.includes("/catch"), 10_000);
+      const res = await call(client, "browser_login", { site: "local" });
+      expect(res.error).toBe(true);
+      expect(res.text).toMatch(
+        /the focus left the password field for another frame; nothing more was filled\. The filled fields were emptied; nothing was submitted/,
+      );
+      assertClean(res.text);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(web.posted.filter((b) => b.startsWith("leak:"))).toEqual([]);
+      expect(web.posted).toEqual([]);
+      // The username filled before it was emptied again.
+      const snap = await call(client, "browser_snapshot");
+      expect(snap.text).toContain("username 0");
+    }, 120_000);
+
+    it("stops typing when the page moves the focus into another site's frame, and empties the field", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("hoptype", sb.env);
+      await vaultAdd(
+        "hoptype",
+        "local",
+        { urls: [`${web.url}/hop-type`], username: USERNAME, password: PASSWORD },
+        { env: sb.env },
+      );
+      const client = await start("hoptype", ["--humanize", "light"]);
+      await call(client, "browser_navigate", { url: `${web.url}/hop-type` });
+      await waitFor(() => web.seen.includes("/catch"), 10_000);
+      const res = await call(client, "browser_login", { site: "local" });
+      expect(res.error).toBe(true);
+      expect(res.text).toMatch(
+        /the focus left the password field.*The filled fields were emptied; nothing was submitted/,
+      );
+      assertClean(res.text);
+      await new Promise((r) => setTimeout(r, 500));
+      // At most the release of the key that was down as the focus moved: no character, no value.
+      const leaks = web.posted.filter((b) => b.startsWith("leak:"));
+      expect(leaks.filter((l) => l !== "leak:keyup")).toEqual([]);
+      expect(leaks.length).toBeLessThanOrEqual(1);
+      expect(web.posted.filter((b) => !b.startsWith("leak:"))).toEqual([]);
+      const snap = await call(client, "browser_snapshot");
+      expect(snap.text).toContain("password 0");
     }, 120_000);
 
     it("checks a field the model names: a password goes only into a password input", async () => {

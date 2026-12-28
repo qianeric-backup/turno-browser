@@ -313,9 +313,3 @@ export async function extraFields(
   }
   return { found, missing };
 }
-
-/** Fills one extra field: a select by the option whose value or label is the stored value. */
-export async function fillExtra(field: ExtraField, value: string, typed: Locator): Promise<void> {
-  if (field.select) await field.locator.selectOption([{ value }, { label: value }], { timeout: 5_000 });
-  else await typed.fill(value, { timeout: 5_000 });
-}

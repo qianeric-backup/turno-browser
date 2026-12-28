@@ -528,6 +528,59 @@ describe("humanized typing", () => {
   });
 });
 
+describe("a guarded fill (a vault value)", () => {
+  /** A guard that lets `allowed` keys through, then stops the typing as a moved field does. */
+  function guard(allowed: number) {
+    const checks: boolean[] = [];
+    const fills: string[] = [];
+    return {
+      checks,
+      fills,
+      beforeKey: async (atFocus: boolean) => {
+        checks.push(atFocus);
+        if (checks.length > allowed) throw new Error("the field moved");
+      },
+      fill: async (value: string) => {
+        fills.push(value);
+      },
+    };
+  }
+
+  it("checks before every key typed at the focus, and stops at the first failed check", async () => {
+    const { page, locator, input } = setup("light");
+    locator.field = { text: true, focused: true, empty: true };
+    const g = guard(3);
+    const wrapped = input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g);
+    await expect(wrapped.fill("secret")).rejects.toThrow("the field moved");
+    expect(page.log.filter((c) => c[0] === "press").map((c) => c[1])).toEqual(["s", "e", "c"]);
+    expect(g.checks).toEqual([true, true, true, true]);
+  });
+
+  it("checks before every key typed through the element", async () => {
+    const { page, locator, input } = setup("light");
+    // A click that times out: each key goes through the element.
+    locator.field = { text: true, focused: false, empty: true };
+    locator.clickTimesOut = true;
+    const g = guard(2);
+    const wrapped = input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g);
+    await expect(wrapped.fill("abc")).rejects.toThrow("the field moved");
+    expect(locator.calls.filter((c) => c[0] === "press").map((c) => c[1])).toEqual(["a", "b"]);
+    expect(g.checks).toEqual([false, false, false]);
+  });
+
+  it("uses the guard's own fill where typing falls back to Playwright's", async () => {
+    const { page, locator, input } = setup("full");
+    const g = guard(0);
+    const wrapped = input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g);
+    await wrapped.fill("x".repeat(81));
+    locator.field = { text: false, focused: false, empty: true };
+    await wrapped.fill("2026-11-18");
+    expect(g.fills).toEqual(["x".repeat(81), "2026-11-18"]);
+    expect(locator.calls.some((c) => c[0] === "fill")).toBe(false);
+    expect(page.log).toEqual([]);
+  });
+});
+
 describe("drag, check and the mouse tools", () => {
   it("drags with the button down along a path to a point inside the target", async () => {
     const { page, input } = setup("light");
