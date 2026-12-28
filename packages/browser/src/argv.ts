@@ -2,6 +2,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserPaths as paths } from "turno-core/paths";
+import { takeDriverArgs } from "./driver-patches/hook.js";
+import { orphanGuardPatch } from "./driver-patches/orphan-guard.js";
 import { HUMANIZE_LEVELS, type HumanizeLevel } from "./humanize.js";
 import { assertIdentityId, identityDir } from "./identities.js";
 import type { EngineFlags } from "./engine.js";
@@ -340,7 +342,9 @@ function defaultTempDir(): string {
 export function playwrightFlags(rawArgs: string[]): string[] {
   // A bridge (`--connect`) runs no browser: the background server it starts does.
   const own = rawArgs.some((a) => a === "--connect" || a.startsWith("--connect=")) ? [] : rawArgs;
-  const afterTuning = extractTuning(extractIdentity(own).rest).rest;
+  const driver = takeDriverArgs(own, {}, [orphanGuardPatch]);
+  if (driver.problems.length) throw new Error(driver.problems.join("\n"));
+  const afterTuning = extractTuning(extractIdentity(driver.rest).rest).rest;
   const rest = extractLive(extractEngine(afterTuning).rest).rest;
   const turno = [ALLOW_HTTP_IDENTITY, VIRTUAL_DISPLAY, "--background", "--background-idle"];
   const args = rest.filter((a, i) => !turno.includes(a.split("=")[0]!) && rest[i - 1] !== "--background-idle");

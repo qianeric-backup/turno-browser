@@ -119,6 +119,12 @@ Input (wins over the identity's identity.json):
                            fast: nothing drawn
   --cursor <auto|on|off>   deprecated: use --presence (on is visual, off is fast, auto is auto)
 
+Process lifetime:
+  --orphan-guard <on|off>  clean up launched Chrome if the server dies (Linux and macOS),
+                           and limit core dumps for Chrome on both and the server on Linux.
+                           Off by default. Also TURNO_BROWSER_ORPHAN_GUARD=on. Linux needs
+                           prlimit. Windows beta uses the existing process cleanup.
+
 Results:
   --nearest <on|off>       on: an error for a target that is not on the page (a stale ref, a
                            selector that matches nothing) also lists up to 3 elements of the
