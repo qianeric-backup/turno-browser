@@ -16,6 +16,7 @@ import {
 } from "./settings.js";
 import { parseAttachTarget } from "./engine-attach.js";
 import { PRESENCE_LEVELS, type PresenceLevel } from "./presence.js";
+import { type PrivateNetworkOptions, localTarget } from "./private-network.js";
 import type { TuningFlags } from "./tuning.js";
 import { parseDuration } from "./units.js";
 
@@ -65,6 +66,7 @@ export interface BuiltArgv {
   live?: LiveFlags;
   /** `--nearest`, when given: candidates under a "not found" error (`nearest.ts`). */
   nearest?: "on" | "off";
+  blockPrivate?: PrivateNetworkOptions;
   /** `--virtual-display`: start an Xvfb of the server's own where there is no display (`virtual-display.ts`). */
   virtualDisplay?: boolean;
 }
@@ -305,6 +307,28 @@ function extractNearest(args: string[]): { nearest?: "on" | "off"; rest: string[
   return nearest ? { nearest, rest } : { rest };
 }
 
+function extractPrivateNetwork(
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): { blockPrivate?: PrivateNetworkOptions; rest: string[] } {
+  const rest: string[] = [];
+  const allowLocal: PrivateNetworkOptions["allowLocal"] = [];
+  let enabled = env?.TURNO_BROWSER_BLOCK_PRIVATE === "on";
+  for (let i = 0; i < args.length; i++) {
+    const setting = valueAt(args, i, "--block-private");
+    const target = valueAt(args, i, "--allow-local");
+    if (setting) {
+      if (setting.value !== "on" && setting.value !== "off") throw new Error("--block-private takes on or off");
+      enabled = setting.value === "on";
+      i += setting.used - 1;
+    } else if (target) {
+      allowLocal.push(localTarget(target.value));
+      i += target.used - 1;
+    } else rest.push(args[i]!);
+  }
+  return { rest, ...(enabled ? { blockPrivate: { allowLocal } } : {}) };
+}
+
 /** Removes `--identity <id>` / `--identity=<id>` from args and returns the id. */
 export function extractIdentity(args: string[]): { identity?: string; rest: string[] } {
   const rest: string[] = [];
@@ -341,7 +365,7 @@ export function playwrightFlags(rawArgs: string[]): string[] {
   // A bridge (`--connect`) runs no browser: the background server it starts does.
   const own = rawArgs.some((a) => a === "--connect" || a.startsWith("--connect=")) ? [] : rawArgs;
   const afterTuning = extractTuning(extractIdentity(own).rest).rest;
-  const rest = extractLive(extractEngine(afterTuning).rest).rest;
+  const rest = extractPrivateNetwork(extractLive(extractEngine(afterTuning).rest).rest).rest;
   const turno = [ALLOW_HTTP_IDENTITY, VIRTUAL_DISPLAY, "--background", "--background-idle"];
   const args = rest.filter((a, i) => !turno.includes(a.split("=")[0]!) && rest[i - 1] !== "--background-idle");
   if (!hasAny(args, EXTERNAL_BROWSER) && !hasFlag(args, "--browser")) args.push("--browser", "chrome");
@@ -354,7 +378,8 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
   const { tuning, rest: afterTuning } = extractTuning(afterIdentity);
   const { engineFlags, rest: afterEngine } = extractEngine(afterTuning);
   const { live, rest: afterLive } = extractLive(afterEngine);
-  const { nearest, rest } = extractNearest(afterLive);
+  const { nearest, rest: afterNearest } = extractNearest(afterLive);
+  const { blockPrivate, rest } = extractPrivateNetwork(afterNearest, env);
   // The live view's control socket and live.json belong to the identity's state folder.
   if (live && identity === undefined) throw new Error("--live and --live-wait apply only with --identity");
   const allowHttp = rest.includes(ALLOW_HTTP_IDENTITY);
@@ -369,6 +394,7 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
     ...(engineFlags ? { engineFlags } : {}),
     ...(live ? { live } : {}),
     ...(nearest ? { nearest } : {}),
+    ...(blockPrivate ? { blockPrivate } : {}),
     ...(virtualDisplay ? { virtualDisplay } : {}),
   };
   const otherEngine =

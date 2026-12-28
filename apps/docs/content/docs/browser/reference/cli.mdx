@@ -1393,6 +1393,13 @@ Input (wins over the identity's identity.json):
                            fast: nothing drawn
   --cursor <auto|on|off>   deprecated: use --presence (on is visual, off is fast, auto is auto)
 
+Network:
+  --block-private <on|off> refuse requests to private, loopback and link-local addresses
+                           after resolution. Chrome launched by this server only.
+                           Off by default. Also TURNO_BROWSER_BLOCK_PRIVATE=on.
+  --allow-local <host:port> allow an exact destination that resolves only to loopback.
+                           Repeat for each destination. The server's own listeners are allowed.
+
 Results:
   --nearest <on|off>       on: an error for a target that is not on the page (a stale ref, a
                            selector that matches nothing) also lists up to 3 elements of the

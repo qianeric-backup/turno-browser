@@ -119,6 +119,13 @@ Input (wins over the identity's identity.json):
                            fast: nothing drawn
   --cursor <auto|on|off>   deprecated: use --presence (on is visual, off is fast, auto is auto)
 
+Network:
+  --block-private <on|off> refuse requests to private, loopback and link-local addresses
+                           after resolution. Chrome launched by this server only.
+                           Off by default. Also TURNO_BROWSER_BLOCK_PRIVATE=on.
+  --allow-local <host:port> allow an exact destination that resolves only to loopback.
+                           Repeat for each destination. The server's own listeners are allowed.
+
 Results:
   --nearest <on|off>       on: an error for a target that is not on the page (a stale ref, a
                            selector that matches nothing) also lists up to 3 elements of the
@@ -209,6 +216,8 @@ try {
 }
 if (connect !== undefined) {
   try {
+    if (process.env.TURNO_BROWSER_BLOCK_PRIVATE === "on")
+      throw new Error("set --block-private on the background server before connecting");
     await runConnect(connect, process.env, connectArgs);
   } catch (err) {
     process.stderr.write(`turno-browser-mcp: ${(err as Error).message}\n`);
@@ -332,6 +341,7 @@ await runHost(built.args, {
   ...(built.tuning ? { tuning: built.tuning } : {}),
   ...(built.engineFlags ? { engineFlags: built.engineFlags } : {}),
   ...(built.live ? { live: built.live } : {}),
+  ...(built.blockPrivate ? { blockPrivate: built.blockPrivate } : {}),
   nearest: nearestSetting(built.nearest, identity?.env ?? process.env),
   ...(background.background && identity
     ? {
