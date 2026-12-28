@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { type BuiltArgv, buildArgv } from "../argv.js";
+import { type BuiltArgv, buildArgv, extractProfilePermissions } from "../argv.js";
 import { CURSOR_DEPRECATED } from "../presence.js";
 import { type BackgroundFlags, extractBackground, serveBackground, sharingOf } from "../background.js";
 import { extractConnect, runConnect } from "../connect.js";
@@ -8,6 +8,7 @@ import { engineChoice } from "../engine.js";
 import { lightpandaCookieJar, sweepOrphanLightpandas } from "../engine-lightpanda.js";
 import { runHost } from "../host.js";
 import { nearestSetting } from "../nearest.js";
+import { PROFILE_PERMISSIONS_ENV } from "../profile-permissions.js";
 import { watchStdinCalls } from "../last-used.js";
 import { installShutdownGuard, sweepOrphan } from "../lifecycle.js";
 import { namesFor, useNames } from "../names.js";
@@ -46,6 +47,9 @@ Playwright MCP flags --browser and --executable-path win over identity.json for 
                            attaches to your Chrome)
   --allow-http-identity    allow --port or --host together with --identity; the server then
                            binds to 127.0.0.1 only. Any local process can use that browser.
+  --profile-permissions <on|off>
+                           warn about shared or differently owned identity folders and vault
+                           files before launch. Off by default. Also TURNO_BROWSER_PROFILE_PERMISSIONS=on.
 
   TURNO_BROWSER_IDLE=15m   close Chrome after this long without a tool call (headed too); the
                            next call opens it again with the same profile. "0" keeps it open.
@@ -199,8 +203,12 @@ if (help) process.stdout.write(`${HELP}\n`);
 
 let connect: string | undefined;
 let connectArgs: string[] = [];
+let serverArgs: string[];
 try {
-  const flags = help ? {} : extractConnect(process.argv.slice(2));
+  const permissions = extractProfilePermissions(process.argv.slice(2));
+  if (permissions.value) process.env[PROFILE_PERMISSIONS_ENV] = permissions.value;
+  serverArgs = permissions.rest;
+  const flags = help ? {} : extractConnect(serverArgs);
   connect = flags.connect;
   connectArgs = flags.serverArgs ?? [];
 } catch (err) {
@@ -220,7 +228,7 @@ if (connect !== undefined) {
 let built: BuiltArgv;
 let background: BackgroundFlags;
 try {
-  background = extractBackground(process.argv.slice(2));
+  background = extractBackground(serverArgs);
   built = buildArgv(background.rest);
   if (background.background && built.identity === undefined)
     throw new Error("--background needs --identity <id>: it serves one identity's browser");

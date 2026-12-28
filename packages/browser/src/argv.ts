@@ -287,22 +287,26 @@ function extractLive(args: string[]): { live?: LiveFlags; rest: string[] } {
   return out.live !== undefined || out.waitMs !== undefined ? { live: out, rest } : { rest };
 }
 
-/** Removes `--nearest <on|off>` from args and returns its value, checked (`nearest.ts`). */
-function extractNearest(args: string[]): { nearest?: "on" | "off"; rest: string[] } {
+/** Removes an on/off flag and returns its last value. */
+function extractOnOff(args: string[], flag: string): { value?: "on" | "off"; rest: string[] } {
   const rest: string[] = [];
-  let nearest: "on" | "off" | undefined;
+  let value: "on" | "off" | undefined;
   for (let i = 0; i < args.length; i++) {
-    const given = valueAt(args, i, "--nearest");
+    const given = valueAt(args, i, flag);
     if (!given) {
       rest.push(args[i]!);
       continue;
     }
     if (given.value !== "on" && given.value !== "off")
-      throw new Error(`--nearest must be "on" or "off", not "${given.value}"`);
-    nearest = given.value;
+      throw new Error(`${flag} must be "on" or "off", not "${given.value}"`);
+    value = given.value;
     i += given.used - 1;
   }
-  return nearest ? { nearest, rest } : { rest };
+  return value ? { value, rest } : { rest };
+}
+
+export function extractProfilePermissions(args: string[]) {
+  return extractOnOff(args, "--profile-permissions");
 }
 
 /** Removes `--identity <id>` / `--identity=<id>` from args and returns the id. */
@@ -341,7 +345,7 @@ export function playwrightFlags(rawArgs: string[]): string[] {
   // A bridge (`--connect`) runs no browser: the background server it starts does.
   const own = rawArgs.some((a) => a === "--connect" || a.startsWith("--connect=")) ? [] : rawArgs;
   const afterTuning = extractTuning(extractIdentity(own).rest).rest;
-  const rest = extractLive(extractEngine(afterTuning).rest).rest;
+  const rest = extractProfilePermissions(extractLive(extractEngine(afterTuning).rest).rest).rest;
   const turno = [ALLOW_HTTP_IDENTITY, VIRTUAL_DISPLAY, "--background", "--background-idle"];
   const args = rest.filter((a, i) => !turno.includes(a.split("=")[0]!) && rest[i - 1] !== "--background-idle");
   if (!hasAny(args, EXTERNAL_BROWSER) && !hasFlag(args, "--browser")) args.push("--browser", "chrome");
@@ -354,7 +358,7 @@ export function buildArgv(rawArgs: string[], options: BuildOptions = {}): BuiltA
   const { tuning, rest: afterTuning } = extractTuning(afterIdentity);
   const { engineFlags, rest: afterEngine } = extractEngine(afterTuning);
   const { live, rest: afterLive } = extractLive(afterEngine);
-  const { nearest, rest } = extractNearest(afterLive);
+  const { value: nearest, rest } = extractOnOff(afterLive, "--nearest");
   // The live view's control socket and live.json belong to the identity's state folder.
   if (live && identity === undefined) throw new Error("--live and --live-wait apply only with --identity");
   const allowHttp = rest.includes(ALLOW_HTTP_IDENTITY);
