@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type NativeManifest, nativeHelper, nativePackageName, nativeTarget } from "../src/native.js";
@@ -25,6 +25,8 @@ function install(opts: { name?: string; version?: string; bytes?: string; mode?:
     JSON.stringify({ name: opts.name ?? nativePackageName("linux-x64"), version: opts.version ?? "1.2.3" }),
   );
   if (opts.bin !== false) {
+    // A test may install again over a read-only file it left.
+    if (existsSync(join(dir, "bin", "turno-input"))) chmodSync(join(dir, "bin", "turno-input"), 0o644);
     writeFileSync(join(dir, "bin", "turno-input"), opts.bytes ?? BYTES);
     chmodSync(join(dir, "bin", "turno-input"), opts.mode ?? 0o755);
   }
@@ -114,6 +116,31 @@ describe("nativeHelper", () => {
     expect(run(dir).state).toBe("ok");
     writeFileSync(join(dir, "bin", "turno-input"), `${BYTES} and more`);
     expect(run(dir).state).toBe("mismatch");
+  });
+
+  it("in the standalone executable, runs a checked copy in the cache, written again when it changes", () => {
+    // The mount gives no executable bit; the copy has its own mode.
+    const dir = install({ mode: 0o444 });
+    const cache = join(sb.home, ".cache", "turno", "native");
+    const first = run(dir, { extractDir: cache });
+    const copy = join(cache, SHA, "turno-input");
+    expect(first).toEqual({ state: "ok", target: "linux-x64", path: copy, version: "1.2.3", sha256: SHA });
+    expect(readFileSync(copy, "utf8")).toBe(BYTES);
+    expect(statSync(copy).mode & 0o777).toBe(0o700);
+    const mtime = statSync(copy).mtimeMs;
+    expect(run(dir, { extractDir: cache })).toMatchObject({ state: "ok", path: copy });
+    expect(statSync(copy).mtimeMs).toBe(mtime);
+    // A changed copy is replaced by the package's bytes, never run.
+    writeFileSync(copy, "changed");
+    expect(run(dir, { extractDir: cache })).toMatchObject({ state: "ok", path: copy });
+    expect(readFileSync(copy, "utf8")).toBe(BYTES);
+    chmodSync(copy, 0o755);
+    expect(run(dir, { extractDir: cache })).toMatchObject({ state: "ok", path: copy });
+    expect(statSync(copy).mode & 0o777).toBe(0o700);
+    // A source with the wrong digest is refused before anything is copied.
+    const other = join(sb.home, "other-cache");
+    expect(run(install({ bytes: "wrong" }), { extractDir: other }).state).toBe("mismatch");
+    expect(existsSync(other)).toBe(false);
   });
 
   it("finds no digest in a build from source, which writes no native.json", () => {
