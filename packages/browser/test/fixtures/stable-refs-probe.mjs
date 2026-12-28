@@ -24,19 +24,35 @@ const COUNT = `<script>document.addEventListener("click", (e) => {
 }, true);</script>`;
 const MAIN = `<!doctype html><title>Shop</title><h1>Shop</h1>
 <div id="list"><button id="a">Alpha</button><button id="b">Beta</button><button id="c">Gamma</button></div>
-<button id="cart">Cart (0)</button><button id="toggle">Follow</button>
+<button id="cart">Cart (0)</button><button id="toggle">Follow</button><button id="mover">Move me</button>
 <div id="host"></div>
+<iframe id="same" title="Same site" srcdoc="<p>Same site</p>"></iframe>
 <iframe id="f" title="Store frame" src="http://localhost:PORT/frame"></iframe>
 <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<button id="s">Shadow (0)</button>';</script>
 ${COUNT}`;
-const FRAME = `<!doctype html><title>Frame</title><button id="fb">Frame (0)</button>${COUNT}`;
+const FRAME = `<!doctype html><title>Frame</title><button id="fb">Frame (0)</button>
+<p id="note"><button id="other">Other</button></p>${COUNT}`;
+// The page a navigation leads to, with as many buttons as the first page gave refs, and a part.
+const SECOND = `<!doctype html><title>Second</title><h1>Second</h1><div id="part"><button>Part</button></div>
+${Array.from({ length: 40 }, (_, i) => `<button>B${i + 1}</button>`).join("")}
+<iframe title="Store frame" src="http://localhost:PORT/frame"></iframe>${COUNT}`;
+const FRAME_NEXT = `<!doctype html><title>Next</title>${Array.from({ length: 5 }, (_, i) => `<button>N${i + 1}</button>`).join("")}`;
 
 const server = createServer((req, res) => {
   res.setHeader("content-type", "text/html");
-  res.end(req.url === "/frame" ? FRAME : MAIN.replace("PORT", String(server.address().port)));
+  const pages = { "/frame": FRAME, "/frame2": FRAME_NEXT, "/b": SECOND };
+  res.end((pages[req.url] ?? MAIN).replace("PORT", String(server.address().port)));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = server.address().port;
+
+/** Every ref a snapshot shows, with `prefix` only those of one frame (`f3`, or `` for e1). */
+function allRefs(snapshot, prefix) {
+  const out = [];
+  for (const m of snapshot.matchAll(/\[ref=((f\d+)?e\d+)\]/g)) if (prefix === undefined || (m[2] ?? "") === prefix) out.push(m[1]);
+  return out;
+}
+const prefixOf = (ref) => ref.replace(/e\d+$/, "");
 
 /** name -> ref of every element line with a ref (names are unique on these pages). */
 function refs(snapshot) {
@@ -46,7 +62,20 @@ function refs(snapshot) {
 }
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
-const out = { patch: driverHookState().outcomes, reads: [], removed: [], finds: {}, sizes: [], roleChange: {} };
+const out = {
+  patch: driverHookState().outcomes,
+  reads: [],
+  removed: [],
+  finds: {},
+  sizes: [],
+  roleChange: {},
+  adopted: {},
+  navigation: {},
+  reload: {},
+  frameNavigation: {},
+};
+/** Every ref the first page's full snapshots gave, in the page and its frames. */
+const firstDocument = new Set();
 try {
   const page = await browser.newPage();
   const url = `http://127.0.0.1:${port}/`;
@@ -58,6 +87,7 @@ try {
   const read = async () => {
     const snapshot = await page.ariaSnapshot({ mode: "ai" });
     out.reads.push(refs(snapshot));
+    for (const ref of allRefs(snapshot)) firstDocument.add(ref);
     return snapshot;
   };
   const count = (ref) => page.locator(`aria-ref=${ref}`).count();
@@ -98,8 +128,10 @@ try {
   }
   out.allRefs = all;
 
-  // A read of part of the page: the last snapshot then knows only that part.
+  // A read of part of the page, and of part of the frame: the last snapshot of each then knows
+  // only that part, without the buttons clicked below.
   await page.locator("#list").ariaSnapshot({ mode: "ai" });
+  await frame().locator("#note").ariaSnapshot({ mode: "ai" });
   for (const [name, id, inFrame] of [
     ["Cart (0)", "cart", false],
     ["Alpha", "a", false],
@@ -141,6 +173,64 @@ try {
     const view = tracker.next(url, await page.ariaSnapshot({ mode: "ai" }));
     out.sizes.push({ kind: view.kind, chars: view.kind === "changes" ? view.text.length : view.snapshot.length });
   }
+
+  // adoptNode() into a frame of the same site, with no snapshot in between.
+  const whole = await page.ariaSnapshot({ mode: "ai" });
+  for (const ref of allRefs(whole)) firstDocument.add(ref);
+  const mover = refs(whole)["Move me"];
+  await page.evaluate(() => {
+    const doc = document.getElementById("same").contentDocument;
+    doc.body.appendChild(doc.adoptNode(document.getElementById("mover")));
+  });
+  out.adopted = { ref: mover, count: await count(mover), resolves: await resolves(mover) };
+
+  // A navigation of the page: refs of the first document never reach an element of the second.
+  const earlier = [...firstDocument];
+  const stillFound = async (list) => {
+    let n = 0;
+    // A ref of a frame that is gone fails with "Invalid frame in aria-ref selector": not found.
+    for (const ref of list) if ((await count(ref).catch(() => 0)) > 0) n++;
+    return n;
+  };
+  await page.goto(`${url}b`);
+  await page.locator("#part").ariaSnapshot({ mode: "ai" });
+  const afterPartial = await stillFound(earlier);
+  const second = await page.ariaSnapshot({ mode: "ai" });
+  const secondRefs = allRefs(second);
+  out.navigation = {
+    earlier: earlier.length,
+    afterPartial,
+    shared: secondRefs.filter((r) => firstDocument.has(r)).length,
+    afterFull: await stillFound(earlier),
+  };
+
+  // A reload: a new document in the same frame.
+  await page.reload();
+  const third = await page.ariaSnapshot({ mode: "ai" });
+  const seenBefore = new Set([...earlier, ...secondRefs]);
+  out.reload = {
+    shared: allRefs(third).filter((r) => seenBefore.has(r)).length,
+    afterFull: await stillFound(secondRefs),
+  };
+
+  // A navigation of a child frame: the same frame, a new document.
+  while (!frame()) await new Promise((r) => setTimeout(r, 50));
+  const child = frame();
+  await child.waitForSelector("#fb");
+  const fourth = await page.ariaSnapshot({ mode: "ai" });
+  const framePrefix = prefixOf(refs(fourth)["Frame (0)"]);
+  const inFrame = allRefs(fourth, framePrefix);
+  await child.goto(`http://localhost:${port}/frame2`);
+  const fifth = await page.ariaSnapshot({ mode: "ai" });
+  const nextPrefix = prefixOf(refs(fifth).N1);
+  const next = allRefs(fifth, nextPrefix);
+  out.frameNavigation = {
+    samePrefix: framePrefix === nextPrefix,
+    before: inFrame.length,
+    after: next.length,
+    shared: next.filter((r) => inFrame.includes(r)).length,
+    afterFull: await stillFound(inFrame),
+  };
 } finally {
   await browser.close();
   server.close();

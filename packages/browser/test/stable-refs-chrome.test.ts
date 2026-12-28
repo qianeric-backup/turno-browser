@@ -25,6 +25,10 @@ type ProbeOutput = {
   finds: Record<string, Find>;
   roleChange: { before: string; after: string; oldCount: number; oldResolves: boolean };
   sizes: { kind: string; chars: number }[];
+  adopted: { ref: string; count: number; resolves: boolean };
+  navigation: { earlier: number; afterPartial: number; shared: number; afterFull: number };
+  reload: { shared: number; afterFull: number };
+  frameNavigation: { samePrefix: boolean; before: number; after: number; shared: number; afterFull: number };
 };
 
 function run(patched: boolean): ProbeOutput {
@@ -106,7 +110,7 @@ describe.skipIf(reason !== undefined)(reason ? `stable refs (skipped: ${reason})
     }
   });
 
-  it("clicks the same element by its first ref after ten reads and a read of part of the page", () => {
+  it("clicks the same element by its first ref after ten reads and a read of part of the page and of the frame", () => {
     for (const name of ["Cart (0)", "Alpha", "Shadow (0)", "Frame (0)"])
       expect(patched.finds[name], name).toMatchObject({ found: 1, clicked: true });
     // As shipped, the first ref of a renamed element finds nothing.
@@ -127,5 +131,26 @@ describe.skipIf(reason !== undefined)(reason ? `stable refs (skipped: ${reason})
       expect(size.kind).toBe("changes");
       expect(size.chars).toBeLessThan(shipped.sizes[i]!.chars);
     });
+  });
+
+  it("finds nothing by the ref of an element moved into another document, with no snapshot between", () => {
+    // As shipped, the last snapshot still hands out the element, now in the frame's document.
+    expect(shipped.adopted).toMatchObject({ count: 1, resolves: true });
+    expect(patched.adopted).toMatchObject({ count: 0, resolves: false });
+  });
+
+  it("never lets a ref of an earlier document reach an element of a later one in the same frame", () => {
+    for (const out of [shipped, patched]) {
+      expect(out.navigation.earlier).toBeGreaterThan(20);
+      expect(out.navigation).toMatchObject({ afterPartial: 0, shared: 0, afterFull: 0 });
+      expect(out.reload).toMatchObject({ shared: 0, afterFull: 0 });
+      expect(out.frameNavigation.samePrefix).toBe(true);
+      expect(out.frameNavigation.before).toBeGreaterThan(0);
+    }
+    // A frame that navigates keeps its prefix: as shipped its new document numbers from e1 again,
+    // and the earlier document's refs find the new document's elements.
+    expect(shipped.frameNavigation.shared).toBeGreaterThan(0);
+    expect(shipped.frameNavigation.afterFull).toBeGreaterThan(0);
+    expect(patched.frameNavigation).toMatchObject({ shared: 0, afterFull: 0 });
   });
 });

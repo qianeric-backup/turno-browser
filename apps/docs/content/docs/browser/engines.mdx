@@ -115,7 +115,10 @@ and name stay the same: a counter or a button whose text changes gets a new ref,
 refs of the last snapshot work, so after a snapshot of part of the page a ref read earlier finds
 nothing. With it, an element keeps its ref for as long as it is in its document, and a ref from
 any earlier snapshot of that document finds it; a new role still gives it a new ref, and the ref
-of an element that left the page finds nothing, as before. The changes after an action are
+of an element that left the page, or moved into another document, finds nothing. A frame's
+numbers also go on from one page to the next (a reload, a navigation of the page or of a frame),
+where the driver would start again from `e1`: a ref from an earlier page never finds an element
+of the page that replaced it. The changes after an action are
 smaller, since a renamed element is one changed line instead of a removed and an added one. A
 ref names the element, not what it says: a button that said Follow and now says Unfollow has the
 same ref, so read the snapshot after an action before acting on that element again. That is why

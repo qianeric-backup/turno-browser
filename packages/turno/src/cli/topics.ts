@@ -87,7 +87,7 @@ const ENVIRONMENT: readonly { title: string; rows: readonly (readonly [string, s
       ],
       [
         "TURNO_BROWSER_STABLE_REFS",
-        "on: a snapshot element keeps its ref while it stays in its document, also when its name changes, and a ref from an earlier snapshot still finds its element; a new role gives a new ref (default: off; turno-browser-mcp --stable-refs wins)",
+        "on: a snapshot element keeps its ref while it stays in its document, also when its name changes, and a ref from an earlier snapshot still finds its element; a new role gives a new ref, and a frame never gives a ref twice (default: off; turno-browser-mcp --stable-refs wins)",
       ],
       [
         "TURNO_BROWSER_PAGE_SCRIPTS",

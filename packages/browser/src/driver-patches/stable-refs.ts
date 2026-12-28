@@ -14,14 +14,20 @@ import { type DriverPatch, marker } from "./format.js";
  * - an element keeps its ref when only its name changes; a new role still gives it a new ref,
  *   since a different role is a different control to act on;
  * - an `aria-ref=` selector that the last snapshot does not know looks up the element that ref
- *   was given to in this document, if it is still in the document and still holds that ref.
+ *   was given to in this document;
+ * - either way, a ref finds its element only while the element is in the document that gave the
+ *   ref and still holds that ref (an element moved into another document finds nothing);
+ * - a frame's refs continue from one document to the next (a reload, a navigation of the page or
+ *   of a frame): the driver numbers each document from e1, so after a navigation an earlier
+ *   document's ref could name an element of the new one. The server keeps, per frame, the
+ *   highest ref number a snapshot of that frame gave out, and each snapshot starts its document's
+ *   counter there, so a ref is never given twice in a frame and a ref from an earlier document
+ *   finds nothing.
  *
- * Refs are never given twice in a document (the driver's counter only grows), so a ref either
- * finds its own element or nothing, and a removed element's ref fails as before. The driver's
- * counter on the element is the key: the CDP `backendNodeId` names the same node for the same
- * lifetime, but reading it would take one round trip per element for every snapshot. The lookup
- * table holds weak references, so it keeps no removed element alive, and it drops the dead ones
- * as it grows.
+ * The driver's counter on the element is the key: the CDP `backendNodeId` names the same node for
+ * the same lifetime, but reading it would take one round trip per element for every snapshot.
+ * The lookup table holds weak references, so it keeps no removed element alive, and each
+ * snapshot drops the entries whose element is gone or holds another ref.
  */
 
 const ID = "stable-refs";
@@ -36,7 +42,6 @@ function inInjectedSource(code: string): string {
  * by remember(), and the lookup the `aria-ref` engine falls back to.
  */
 const HELPERS = `var turnoRefs = new Map();
-var turnoRefsSweepAt = 1024;
 function turnoRememberRef(ref, element) {
   if (typeof WeakRef !== "function")
     return;
@@ -44,23 +49,21 @@ function turnoRememberRef(ref, element) {
   if (held && held.deref() === element)
     return;
   turnoRefs.set(ref, new WeakRef(element));
-  if (turnoRefs.size < turnoRefsSweepAt)
-    return;
+}
+function turnoSweepRefs() {
   for (const [key, value] of turnoRefs) {
     const kept = value.deref();
     if (!kept || !kept._ariaRef || kept._ariaRef.ref !== key)
       turnoRefs.delete(key);
   }
-  turnoRefsSweepAt = Math.max(1024, turnoRefs.size * 2);
+}
+function turnoRefHolds(element, ref, document) {
+  return !!element && element.isConnected && element.ownerDocument === document && !!element._ariaRef && element._ariaRef.ref === ref;
 }
 function turnoRefLookup(ref, document) {
   const held = turnoRefs.get(ref);
   const element = held && held.deref();
-  if (!element || !element.isConnected || element.ownerDocument !== document)
-    return [];
-  if (!element._ariaRef || element._ariaRef.ref !== ref)
-    return [];
-  return [element];
+  return turnoRefHolds(element, ref, document) ? [element] : [];
 }
 `;
 
@@ -76,11 +79,24 @@ const KEEP_REF = `  let ariaRef = element._ariaRef;
 const REF_ENGINE = `      const result = (_b = (_a = this._lastAriaSnapshotForQuery) == null ? void 0 : _a.info) == null ? void 0 : _b.get(selector);
       return result && result.element.isConnected ? [result.element] : [];`;
 
+const SNAPSHOT = `    options = { ...options, refPrefix: this._frameSeq && options.mode === "ai" ? "f" + this._frameSeq : "" };
+    const ariaSnapshot = generateAriaTree(node, options);
+    const rendered = renderAriaTreeAsJSON(ariaSnapshot, options);
+    this._lastAriaSnapshotForQuery = ariaSnapshot;
+    return {
+      json: rendered.json,`;
+
+/** The server side, outside the injected script: the options each frame's snapshot is asked with. */
+const SNAPSHOT_OPTIONS = `              mode: options.mode ?? "default",
+              doNotRenderActive: options.doNotRenderActive,`;
+
+const SNAPSHOT_RESULT = "        return { ...resolved.result, resolvedFrame: resolved.frame };";
+
 export const STABLE_REFS: DriverPatch = {
   id: ID,
   setting: "--stable-refs",
   reason:
-    "Snapshot refs change when an element's name changes and only the last snapshot's refs resolve; this keeps each element's ref, and lets an earlier ref find its element, while the element stays in its document.",
+    "Snapshot refs change when an element's name changes, only the last snapshot's refs resolve, and a frame's next document numbers refs from e1 again; this keeps each element's ref while it stays in its document, lets an earlier ref find it, and never gives a ref twice in a frame.",
   edits: [
     {
       anchor: inInjectedSource(COUNTER),
@@ -113,10 +129,38 @@ export const STABLE_REFS: DriverPatch = {
           "      return result && result.element.isConnected ? [result.element] : [];",
           `      ${marker(ID)}
       if (result)
-        return result.element.isConnected ? [result.element] : [];
+        return turnoRefHolds(result.element, selector, this.document) ? [result.element] : [];
       return turnoRefLookup(selector, this.document);`,
         ),
       ),
+    },
+    {
+      anchor: inInjectedSource(SNAPSHOT),
+      replacement: inInjectedSource(
+        SNAPSHOT.replace(
+          "    const ariaSnapshot = generateAriaTree(node, options);\n",
+          `    ${marker(ID)}
+    const turnoBase = options.turnoRefBases ? options.turnoRefBases[this._frameSeq] : void 0;
+    if (typeof turnoBase === "number" && turnoBase > lastRef)
+      lastRef = turnoBase;
+    const ariaSnapshot = generateAriaTree(node, options);
+    turnoSweepRefs();
+`,
+        ).replace("      json: rendered.json,", "      turnoLastRef: lastRef,\n      json: rendered.json,"),
+      ),
+    },
+    {
+      anchor: SNAPSHOT_OPTIONS,
+      replacement: `${SNAPSHOT_OPTIONS}
+              ${marker(ID)}
+              turnoRefBases: Object.fromEntries(frame._page.frameManager.frames().map((f) => [f.seq, f._turnoRefNext || 0])),`,
+    },
+    {
+      anchor: SNAPSHOT_RESULT,
+      replacement: `        ${marker(ID)}
+        if (typeof resolved.result.turnoLastRef === "number")
+          resolved.frame._turnoRefNext = Math.max(resolved.frame._turnoRefNext || 0, resolved.result.turnoLastRef);
+${SNAPSHOT_RESULT}`,
     },
   ],
 };

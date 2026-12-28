@@ -2,6 +2,8 @@ import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { applyDriverPatches, DRIVER_FILE } from "../src/driver-patches/format.js";
 import { DRIVER_PATCHES } from "../src/driver-patches/index.js";
@@ -34,18 +36,34 @@ interface FakeElement {
   _ariaRef?: { role: string; name: string; ref: string };
 }
 
-/** computeAriaRef() and the lookup of the patched script, run on plain objects. */
+/** computeAriaRef(), the table and the aria-ref engine of the patched script, run on plain objects. */
 function patchedRefs() {
   const script = injectedScript(applyDriverPatches(readFileSync(driverPath, "utf8"), [STABLE_REFS]).source);
   const counter = script.slice(script.indexOf("var lastRef = 0;"), script.indexOf("function toInternalOptions("));
   const compute = topLevel(script, "function computeAriaRef(ariaNode, options) {");
+  const engineStart = script.indexOf("  _createAriaRefEngine() {");
+  const engine = script.slice(engineStart, script.indexOf("\n  _createAriaTemplateEngine() {", engineStart));
   return new Function(
-    `const ariaNodeElement = (node) => node.element;\n${counter}\n${compute}\nreturn { computeAriaRef, turnoRefLookup, size: () => turnoRefs.size };`,
+    `const ariaNodeElement = (node) => node.element;
+${counter}
+${compute}
+const engineFor = (document, last) => ({ document, _lastAriaSnapshotForQuery: last, ${engine.trim()} })._createAriaRefEngine();
+return { computeAriaRef, turnoRefLookup, turnoSweepRefs, engineFor, size: () => turnoRefs.size };`,
   )() as {
     computeAriaRef(node: object, options: object): void;
     turnoRefLookup(ref: string, document: object): FakeElement[];
+    turnoSweepRefs(): void;
+    engineFor(
+      document: object,
+      last: { info: Map<string, { element: FakeElement }> } | undefined,
+    ): { queryAll(root: object, selector: string): FakeElement[] };
     size(): number;
   };
+}
+
+/** A button node for computeAriaRef(). */
+function buttonNode(element: FakeElement, name: string, role = "button") {
+  return { role, name, element, box: { visible: true }, receivesPointerEvents: true, ref: "" };
 }
 
 describe("the stable-refs patch", () => {
@@ -58,6 +76,10 @@ describe("the stable-refs patch", () => {
     expect(() => new Function(patched)).not.toThrow();
     expect(patched).toContain("return turnoRefLookup(selector, this.document);");
     expect(patched).toContain("turnoRememberRef(ariaRef.ref, element);");
+    expect(patched).toContain("turnoLastRef: lastRef,");
+    // The server side: each snapshot starts its frame's counter where the last one ended.
+    expect(out.source).toContain("turnoRefBases: Object.fromEntries(");
+    expect(out.source).toContain("resolved.frame._turnoRefNext = Math.max(");
   });
 
   it("applies together with every other patch", () => {
@@ -128,29 +150,57 @@ describe("the stable-refs patch", () => {
     expect(turnoRefLookup(node.ref, doc)).toEqual([kept.element]);
   });
 
-  it("never gives a ref twice, and drops the refs of elements gone from its table as it grows", () => {
-    const { computeAriaRef, size } = patchedRefs();
+  it("finds nothing by a ref whose element moved into another document, on either path", () => {
+    const { computeAriaRef, engineFor } = patchedRefs();
+    const doc = {};
+    const element: FakeElement = { isConnected: true, ownerDocument: doc };
+    const node = buttonNode(element, "Move me");
+    computeAriaRef(node, { refs: "interactable", refPrefix: "" });
+    const last = { info: new Map([[node.ref, { element }]]) };
+    expect(engineFor(doc, last).queryAll({}, node.ref)).toEqual([element]);
+    expect(engineFor(doc, undefined).queryAll({}, node.ref)).toEqual([element]);
+    // adoptNode() into a frame's document: still connected, in another document.
+    element.ownerDocument = {};
+    expect(engineFor(doc, last).queryAll({}, node.ref)).toEqual([]);
+    expect(engineFor(doc, undefined).queryAll({}, node.ref)).toEqual([]);
+    element.ownerDocument = doc;
+    element.isConnected = false;
+    expect(engineFor(doc, last).queryAll({}, node.ref)).toEqual([]);
+  });
+
+  it("never gives a ref twice, and each snapshot drops the entries of elements that are gone", async () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const { computeAriaRef, turnoSweepRefs, size } = patchedRefs();
     const doc = {};
     const options = { refs: "interactable", refPrefix: "" };
     const seen = new Set<string>();
-    const elements: FakeElement[] = [];
-    for (let i = 0; i < 3000; i++) {
-      const element: FakeElement = { isConnected: true, ownerDocument: doc };
-      elements.push(element);
-      const node = {
-        role: "button",
-        name: `b${i}`,
-        element,
-        box: { visible: true },
-        receivesPointerEvents: true,
-        ref: "",
-      };
-      computeAriaRef(node, options);
-      expect(seen.has(node.ref)).toBe(false);
-      seen.add(node.ref);
-      // Half of them change role, so their first ref is no longer theirs.
-      if (i % 2) computeAriaRef({ ...node, role: "link", ref: "" }, options);
-    }
-    expect(size()).toBeLessThan(4500);
+    const kept: FakeElement[] = [];
+    const remember = (n: number, keep: boolean) => {
+      for (let i = 0; i < n; i++) {
+        const element: FakeElement = { isConnected: true, ownerDocument: doc };
+        if (keep) kept.push(element);
+        const node = buttonNode(element, `b${seen.size}`);
+        computeAriaRef(node, options);
+        expect(seen.has(node.ref)).toBe(false);
+        seen.add(node.ref);
+      }
+    };
+    remember(20, true);
+    remember(20_000, false);
+    expect(size()).toBe(20_020);
+    // WeakRef targets stay alive until the current job ends.
+    await new Promise((r) => setImmediate(r));
+    gc();
+    await new Promise((r) => setImmediate(r));
+    gc();
+    turnoSweepRefs();
+    expect(size()).toBeLessThan(100);
+    expect(size()).toBeGreaterThanOrEqual(20);
+    // A role change leaves the old ref to nobody: the next sweep drops it.
+    computeAriaRef(buttonNode(kept[0]!, "b0", "link"), options);
+    const before = size();
+    turnoSweepRefs();
+    expect(size()).toBe(before - 1);
   });
 });
