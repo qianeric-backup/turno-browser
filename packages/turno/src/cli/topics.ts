@@ -83,7 +83,7 @@ const ENVIRONMENT: readonly { title: string; rows: readonly (readonly [string, s
       ],
       [
         "TURNO_BROWSER_PROVENANCE",
-        "on: a call that opens an address says, in one line with the origin only, when the address's host first appeared in page content and is not one of the identity's sites or a page the session opened, or when it carries over 64 characters of query and fragment to such a host; the call runs either way (default: off; turno-browser-mcp --provenance wins)",
+        "on: adds a warning when an address browser_navigate or a new tab opens first appeared in page content or carries a long query (over 64 characters), to a host that is not one of the identity's sites or a page the session opened; clicks and scripts are not checked, and the call runs either way (default: off; turno-browser-mcp --provenance wins)",
       ],
       [
         "TURNO_BROWSER_PAGE_SCRIPTS",

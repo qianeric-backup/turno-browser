@@ -610,6 +610,15 @@ describe("mergeTextParts", () => {
       }),
     ).toEqual({ content: [{ type: "text", text: "a\nb" }, image, { type: "text", text: "c" }], isError: false });
   });
+
+  it("keeps the server's marked note a part of its own, and joins a part with other _meta as before", () => {
+    const note = { type: "text", text: "### Provenance\nx", _meta: { "turno/note": "provenance" } };
+    const other = { type: "text", text: "d", _meta: { source: "upstream" } };
+    expect(mergeTextParts({ content: [{ type: "text", text: "a" }, other, note], isError: false })).toEqual({
+      content: [{ type: "text", text: "a\nd" }, note],
+      isError: false,
+    });
+  });
 });
 
 describe("withoutUnchosenUserTab", () => {

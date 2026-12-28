@@ -539,7 +539,7 @@ function servingRows(id: string, settings: IdentitySettings | undefined, servers
     if (provenanceSetting(server.provenance, {}))
       out.push({
         level: "info",
-        text: `[server.${server.name}] in mcp.toml says under a call when the address it opens has a host that first appeared in page content, or carries over ${QUERY_LIMIT} characters of query and fragment to a host that is not one of the identity's sites (--provenance on): a warning only, the call runs`,
+        text: `[server.${server.name}] in mcp.toml adds a warning when an address first appeared in page content or carries a long query (over ${QUERY_LIMIT} characters), to a host that is not one of the identity's sites or a page the session opened (--provenance on); the call runs either way`,
       });
     if (server.scope === "session") continue;
     const sharing = server.sharing ?? settings?.sharing ?? byDefault;

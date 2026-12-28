@@ -128,11 +128,11 @@ Results:
                            page now with a similar role and name, each with its ref. Costs one
                            page snapshot of at most 500 ms on that error only; names come from
                            the snapshot, never what a field holds (default: off)
-  --provenance <on|off>    on: a call that opens an address (browser_navigate, a new tab, the
-                           same in browser_batch) also says when its host first appeared in
-                           page content and is not one of the identity's sites or a page the
-                           session opened, or when the address carries over 64 characters of
-                           query and fragment to such a host. One line, with the origin only;
+  --provenance <on|off>    on: adds a warning when an address first appeared in page content
+                           or carries a long query (over 64 characters), to a host that is not
+                           one of the identity's sites or a page the session opened. Checks
+                           browser_navigate, a new tab's URL and the same in browser_batch;
+                           clicks and scripts are not checked. One line with the origin only;
                            the call runs either way (default: off)
 
 Engines (these flags win over the identity's identity.json; all off by default):

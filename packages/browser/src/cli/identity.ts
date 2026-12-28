@@ -831,7 +831,7 @@ export function serverLine(s: ServerView): string {
   if (Array.isArray(s.on) && s.on.includes("nearest"))
     parts.push("nearest elements listed under a not-found error (--nearest on)");
   if (Array.isArray(s.on) && s.on.includes("provenance"))
-    parts.push("a warning on a destination from page content (--provenance on)");
+    parts.push("a warning when an address first appeared in page content or carries a long query (--provenance on)");
   if (s.memory)
     parts.push(
       `${megabytes(s.memory.totalBytes)} ${s.memory.metric.toUpperCase()} in ${s.memory.processes} process${
@@ -1053,8 +1053,10 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
     rows.push([
       "provenance",
       provenanceOn.length
-        ? `on in ${provenanceOn.map((n) => `[server.${n}]`).join(", ")}: an address whose host came from page content is said under the call`
-        : s.muted("off (--provenance on in the server's args says when an address's host came from page content)"),
+        ? `on in ${provenanceOn.map((n) => `[server.${n}]`).join(", ")}: adds a warning when an address first appeared in page content or carries a long query`
+        : s.muted(
+            "off (--provenance on in the server's args adds a warning when an address first appeared in page content or carries a long query)",
+          ),
     ]);
   io.out(s.bold(`browser:${id}`));
   const width = Math.max(...rows.map(([k]) => k.length));

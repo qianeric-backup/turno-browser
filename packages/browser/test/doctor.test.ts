@@ -658,7 +658,7 @@ describe("browser doctor: mcp.toml against the identity's sharing", () => {
     expect(await said([{ ...shared({ scope: "session" }), provenance: "on" }])).toEqual({
       area: "identity work",
       level: "info",
-      text: "[server.browser-work] in mcp.toml says under a call when the address it opens has a host that first appeared in page content, or carries over 64 characters of query and fragment to a host that is not one of the identity's sites (--provenance on): a warning only, the call runs",
+      text: "[server.browser-work] in mcp.toml adds a warning when an address first appeared in page content or carries a long query (over 64 characters), to a host that is not one of the identity's sites or a page the session opened (--provenance on); the call runs either way",
     });
     expect(await said([{ ...shared(), provenance: "off" }])).toBeUndefined();
     expect(await said([shared()])).toBeUndefined();

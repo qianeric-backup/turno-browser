@@ -235,6 +235,7 @@ import {
 import {
   type OwnSites,
   PROVENANCE_HEADING,
+  PROVENANCE_META,
   ProvenanceLedger,
   addressesOf,
   provenanceSetting,
@@ -512,6 +513,11 @@ interface CallState {
   /** Each launch the call waited for, including retries. */
   launches?: Set<LaunchWait>;
   expired?: () => boolean;
+  /**
+   * With `--provenance on`, a `browser_batch`'s warnings, added as each of its actions is
+   * dispatched (`provenance.ts`): an action that does not run adds nothing.
+   */
+  provenance?: string[];
 }
 
 /** A launch's wait for a slot under TURNO_BROWSER_MAX_BROWSERS (`Date.now()`). */
@@ -608,12 +614,22 @@ interface ScriptScope {
   calls: ScriptCall[];
 }
 
-/** Upstream joins the text parts of a result into one (`mergeTextParts`). */
+/** A text part marked as the server's note (`PROVENANCE_META`), not what the tool returned. */
+function isServerNote(part: ToolResult["content"][number]): boolean {
+  const meta = (part as { _meta?: unknown })._meta;
+  return typeof meta === "object" && meta !== null && "turno/note" in meta;
+}
+
+/**
+ * Upstream joins the text parts of a result into one (`mergeTextParts`). A text part with a
+ * `turno/note` in its `_meta` (the server's provenance note, `provenance.ts`) stays a part of its own, so a
+ * reader can tell it from what the tool returned.
+ */
 export function mergeTextParts(result: ToolResult): ToolResult {
   const content: ToolResult["content"] = [];
   const texts: string[] = [];
   for (const part of result.content) {
-    if (part.type === "text") {
+    if (part.type === "text" && !isServerNote(part)) {
       texts.push((part as { text: string }).text);
       continue;
     }
@@ -1142,8 +1158,11 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   private readonly deltas = new SnapshotDeltas();
   /** The refs each session was shown, for the candidates under a not-found error (`nearest.ts`). */
   private readonly seenRefs = new SeenRefs();
-  /** Where each session's destinations came from, for the warning under a call (`provenance.ts`). */
-  private readonly provenance = new ProvenanceLedger();
+  /**
+   * Where each session's destinations came from, for the warning under a call (`provenance.ts`).
+   * Made on the first call with `--provenance on`: with it off there is none, and no result is read.
+   */
+  private provenance: ProvenanceLedger | undefined;
   /** When the sensitive fields of a page were last read (a snapshot reads them too). */
   private readonly fieldsRead = new WeakMap<Page, number>();
   /** The dialogs each page shows, oldest first, for the call watchdog's answer (`call-watchdog.ts`). */
@@ -2661,8 +2680,15 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         trace,
         this.sealed(errorResult(refused, !!(args._meta as { json?: boolean } | undefined)?.json)),
       );
-    // Checked before the call, against what the session was shown before it (`provenance.ts`).
-    const destinations = this.host.provenance ? this.provenanceWarnings(session ?? DIRECT_SESSION, name, args) : [];
+    // Checked as the call opens its address, against what the session was shown before it, and a
+    // batch's actions as each is dispatched (`provenance.ts`). With --provenance off nothing here
+    // runs: no ledger, no read of the arguments or the result.
+    let destinations: string[] | undefined;
+    if (this.host.provenance) {
+      const store = calls.getStore();
+      if (name === "browser_batch" && store) store.provenance = destinations = [];
+      else destinations = this.provenanceWarnings(session ?? DIRECT_SESSION, name, args);
+    }
     let result = await this.callLive(name, args, signal, session, sample, progress, trace);
     this.pending("the checks turno runs on the page after the call");
     calls.getStore()?.limit?.scriptReturned();
@@ -2678,8 +2704,6 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     }
     // Every ref the session is shown, a failed batch's snapshot and a list of nearest elements too.
     if (this.host.nearest) this.seenRefs.saw(session ?? DIRECT_SESSION, textOf(result));
-    if (this.host.provenance)
-      result = await this.withProvenance(session ?? DIRECT_SESSION, name, args, result, destinations);
     if (this.touchesBrowser(name)) {
       // A person step is the person's time, not the agent's run.
       if (name === HUMAN_STEP_TOOL) this.runs.reset();
@@ -2724,7 +2748,16 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         !!(args._meta as { json?: boolean } | undefined)?.json,
       );
     // Every result and error of this server leaves through the redactor.
-    return this.noteStep(name, shown, session, at, started, trace, this.sealed(result));
+    const sealed = this.sealed(result);
+    return this.noteStep(
+      name,
+      shown,
+      session,
+      at,
+      started,
+      trace,
+      destinations ? this.withProvenance(session ?? DIRECT_SESSION, args, sealed, destinations) : sealed,
+    );
   }
 
   /** The redactor over a result, timed as its `serialize`, with the size the model reads noted (`timing.ts`). */
@@ -4845,6 +4878,9 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         // A step that answers a dialog with text it would drop fails as the call does.
         const why = name === "browser_handle_dialog" ? this.textRefusal(name, args, pageOrNone()) : undefined;
         if (why) return Promise.resolve(this.host.redactor.result(errorResult(why, json)));
+        // A batch's action that opens an address, checked as it is dispatched (`provenance.ts`).
+        const pending = options.asked ? calls.getStore()?.provenance : undefined;
+        if (pending) pending.push(...this.provenanceWarnings(session ?? DIRECT_SESSION, name, args));
         return this.callStock(
           name,
           args,
@@ -4939,34 +4975,40 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       },
       allowed: (url) => !patterns || hostAllowed(patterns, url),
     };
+    this.provenance ??= new ProvenanceLedger();
     return this.provenance.check(session, addresses, sites).map(warningLine);
   }
 
   /**
-   * The provenance warnings under a call's result, a failed one too (the request may have left),
-   * and the ledger told where the session's tab is now and which hosts the result named.
+   * The ledger told which hosts a result names, read as the result leaves (after the redactor),
+   * then the call's provenance warnings under it, a failed call's too (its request may have
+   * left): a text item of its own marked as the server's note, or the `turno.provenance` key of
+   * a JSON result.
    */
-  private async withProvenance(
+  private withProvenance(
     session: string,
-    name: string,
     args: Record<string, unknown>,
     result: ToolResult,
     warnings: readonly string[],
-  ): Promise<ToolResult> {
-    if (this.touchesBrowser(name)) {
-      const page = await this.currentPageOf(session).catch(() => undefined);
-      let address: string | undefined;
-      try {
-        address = page && !page.isClosed() ? page.url() : undefined;
-      } catch {
-        address = undefined;
-      }
-      this.provenance.landedOn(session, address);
-    }
+  ): ToolResult {
+    this.provenance ??= new ProvenanceLedger();
     this.provenance.saw(session, textOf(result));
     if (!warnings.length) return result;
+    const note = this.host.redactor.text(warnings.join("\n"));
     const json = !!(args._meta as { json?: boolean } | undefined)?.json;
-    return withTrailer(result, PROVENANCE_HEADING, warnings.join("\n"), "provenance", json);
+    const first = result.content[0];
+    if (json && first?.type === "text") {
+      try {
+        const payload = JSON.parse((first as { text: string }).text) as Record<string, unknown>;
+        const turno = (payload.turno ?? {}) as Record<string, unknown>;
+        const text = JSON.stringify({ ...payload, turno: { ...turno, provenance: note } }, null, 2);
+        return { ...result, content: [{ ...first, text }, ...result.content.slice(1)] };
+      } catch {
+        /* not JSON after all: a note item */
+      }
+    }
+    const item = { type: "text" as const, text: `### ${PROVENANCE_HEADING}\n${note}`, _meta: { ...PROVENANCE_META } };
+    return { ...result, content: [...result.content, item] };
   }
 
   /**
@@ -5059,7 +5101,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     for (const pattern of rules?.keys() ?? []) this.host.agentCode.routeRemoved(session, pattern);
     this.deltas.forget(session);
     this.seenRefs.forget(session);
-    this.provenance.forget(session);
+    this.provenance?.forget(session);
     this.batchHints.forget(session);
     const current = this.current;
     if (!current) return;
