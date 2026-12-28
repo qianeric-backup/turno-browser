@@ -202,7 +202,7 @@ turno runs the helper with two arguments, the operation and the item's name (`tu
 | `set <name>` | stores the value it reads on stdin |
 | `remove <name>` | deletes the item; no item is not an error |
 
-turno runs the helper directly, with no shell (on Windows it must be an `.exe`). Any exit status but 0 is an error, reported with the first line of the helper's stderr; turno never falls back to the system store. A helper that may only read (a read-only role) fails `set` with its reason, so `vault add` and `secret set` say so; add the credentials once where the helper can write. A value it prints is a secret like any other: it reaches only the form, the proxy or the request that needs it.
+turno runs the helper directly, with no shell (on Windows it must be an `.exe`). Any exit status but 0 is an error; turno never falls back to the system store. A helper's error names the operation and the item, with the exit status, the signal that ended the helper, or that it did not answer in time, never what the helper printed. A helper that may only read (a read-only role) fails `set`, so `vault add` and `secret set` say that the item was not stored; add the credentials once where the helper can write. A value it prints is a secret like any other: it reaches only the form, the proxy or the request that needs it.
 
 A helper over Google Cloud Secret Manager, for example (secret names allow letters, digits, `-` and `_`):
 
