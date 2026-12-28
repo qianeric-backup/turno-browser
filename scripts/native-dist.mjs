@@ -5,24 +5,18 @@
 //   node scripts/native-dist.mjs manifest <dir> --require   the same, failing unless every target is staged
 // <folder> holds one folder per target, turno-input-<target>/, as the native job uploads it:
 // turno-input, turno-input.sha256 (its digest, hex) and THIRD_PARTY_LICENSES.txt. stage checks
-// the digest and the size, then writes bin/turno-input (mode 755) and the licenses into
-// packages/browser-native-<target>/. manifest records, per staged target, the package version
-// and the binary's digest; turno-browser runs a binary only when both match (src/native.ts).
-// release-plan.mjs calls checkPacked() on the tarballs it packed, so a native package without
-// its binary, or a turno-browser whose native.json disagrees with them, never reaches npm.
+// the digest, the size and that it is a 64-bit ELF for that target's machine, then writes
+// bin/turno-input (mode 755) and the licenses into packages/browser-native-<target>/. A target
+// whose package is already on npm at that version (a release that stopped after publishing it,
+// run again) is staged from npm's tarball instead, so turno-browser records the bytes users get;
+// the folder then needs no build for it. manifest records, per staged target, the package
+// version and the binary's digest; turno-browser allows a binary only when both match
+// (src/native.ts). release-plan.mjs calls checkPacked() on the tarballs it packed, so a native
+// package without its binary, or a turno-browser whose native.json does not record every native
+// package it depends on with the bytes of that version, never reaches npm.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,23 +32,80 @@ export const packageDir = (target, base = root) => join(base, "packages", `brows
 export const targetOf = (name) => TARGETS.find((t) => packageName(t) === name);
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+/** The ELF e_machine of each target: EM_X86_64 and EM_AARCH64. */
+const MACHINE = { "linux-x64": 62, "linux-arm64": 183 };
 
-/** Copy each target's build from `from` into its package, after checking digest and size. */
-export function stage(from, base = root) {
+/** Why `bin` cannot be the turno-input of `target`, or undefined. */
+export function binaryProblem(bin, target) {
+  if (bin.length > MAX_BYTES) return `${bin.length} bytes, over ${MAX_BYTES}`;
+  if (bin.length < 20 || bin.subarray(0, 4).toString("latin1") !== "\x7fELF") return "not an ELF file";
+  // EI_CLASS 2 is 64-bit and EI_DATA 1 little-endian, as both targets are; then e_machine.
+  if (bin[4] !== 2 || bin[5] !== 1) return "not a 64-bit little-endian ELF file";
+  const machine = bin.readUInt16LE(18);
+  if (machine !== MACHINE[target]) return `built for ELF machine ${machine}, not ${MACHINE[target]} (${target})`;
+  return undefined;
+}
+
+const fetched = new Map();
+/**
+ * The tarball npm serves for name@version, downloaded once into a temporary folder, or
+ * undefined when that version is not on npm. npm checks it against the registry's integrity.
+ */
+export function npmTarball(name, version) {
+  const key = `${name}@${version}`;
+  if (fetched.has(key)) return fetched.get(key);
+  let found;
+  try {
+    execFileSync("npm", ["view", key, "version"], { stdio: ["ignore", "pipe", "ignore"] });
+    found = true;
+  } catch {
+    found = false; // E404: not published
+  }
+  let file;
+  if (found) {
+    const dir = mkdtempSync(join(tmpdir(), "turno-native-npm-"));
+    const report = execFileSync("npm", ["pack", key, "--pack-destination", dir, "--json"], { encoding: "utf8" });
+    file = join(dir, JSON.parse(report.slice(report.indexOf("[")))[0].filename);
+  }
+  fetched.set(key, file);
+  return file;
+}
+
+/**
+ * Put each target's binary and licenses into its package: from npm when that version of the
+ * package is already published (`published` gives its tarball), else from the build in `from`,
+ * after checking its digest. Either way the binary must fit the target.
+ */
+export function stage(from, base = root, { published = npmTarball } = {}) {
   for (const target of TARGETS) {
-    const src = join(from, `turno-input-${target}`);
-    const bin = readFileSync(join(src, "turno-input"));
-    const want = readFileSync(join(src, "turno-input.sha256"), "utf8").trim().split(/\s+/)[0];
-    if (sha256(bin) !== want) throw new Error(`${target}: turno-input does not have the digest its build recorded`);
-    if (bin.length > MAX_BYTES) throw new Error(`${target}: turno-input is ${bin.length} bytes, over ${MAX_BYTES}`);
-    if (bin.subarray(0, 4).toString("latin1") !== "\x7fELF")
-      throw new Error(`${target}: turno-input is not an ELF file`);
     const dir = packageDir(target, base);
+    const { version } = readJson(join(dir, "package.json"));
+    const tarball = published(packageName(target), version);
+    let bin;
+    let licenses;
+    let source;
+    if (tarball) {
+      bin = fromTarball(tarball, "bin/turno-input")?.bytes;
+      licenses = fromTarball(tarball, "THIRD_PARTY_LICENSES.txt")?.bytes;
+      if (!bin || !licenses)
+        throw new Error(`${packageName(target)}@${version} on npm has no bin/turno-input or no licenses`);
+      source = "npm";
+    } else {
+      const src = join(from, `turno-input-${target}`);
+      if (!existsSync(join(src, "turno-input"))) throw new Error(`${target}: no build in ${src}`);
+      bin = readFileSync(join(src, "turno-input"));
+      const want = readFileSync(join(src, "turno-input.sha256"), "utf8").trim().split(/\s+/)[0];
+      if (sha256(bin) !== want) throw new Error(`${target}: turno-input does not have the digest its build recorded`);
+      licenses = readFileSync(join(src, "THIRD_PARTY_LICENSES.txt"));
+      source = "this build";
+    }
+    const problem = binaryProblem(bin, target);
+    if (problem) throw new Error(`${target}: turno-input is ${problem}`);
     mkdirSync(join(dir, "bin"), { recursive: true });
     writeFileSync(join(dir, "bin", "turno-input"), bin);
     chmodSync(join(dir, "bin", "turno-input"), 0o755);
-    copyFileSync(join(src, "THIRD_PARTY_LICENSES.txt"), join(dir, "THIRD_PARTY_LICENSES.txt"));
-    console.log(`staged ${packageName(target)}: ${bin.length} bytes, sha256 ${want}`);
+    writeFileSync(join(dir, "THIRD_PARTY_LICENSES.txt"), licenses);
+    console.log(`staged ${packageName(target)}@${version} from ${source}: ${bin.length} bytes, sha256 ${sha256(bin)}`);
   }
 }
 
@@ -89,10 +140,12 @@ function fromTarball(tarball, file) {
 
 /**
  * Problems with the packed tarballs of a release plan ([{ name, version, tarball }] in `out`):
- * a native package without an executable bin/turno-input or its licenses, and a turno-browser
- * whose dist/native.json does not record exactly the native tarballs of the same plan.
+ * a native package without an executable bin/turno-input that fits its target, or without its
+ * licenses; and a turno-browser whose dist/native.json does not record, for every native package
+ * in its optionalDependencies, the binary of that version: the one packed in this plan, else the
+ * one already on npm (`published`). A version neither packs nor npm has is a problem too.
  */
-export function checkPacked(out, plan) {
+export function checkPacked(out, plan, { published = npmTarball } = {}) {
   const problems = [];
   const natives = new Map();
   for (const p of plan) {
@@ -105,29 +158,44 @@ export function checkPacked(out, plan) {
       continue;
     }
     if (bin.mode !== 0o755) problems.push(`${p.tarball}: bin/turno-input has mode ${bin.mode.toString(8)}, not 755`);
+    const problem = binaryProblem(bin.bytes, target);
+    if (problem) problems.push(`${p.tarball}: bin/turno-input is ${problem}`);
     if (!fromTarball(tarball, "THIRD_PARTY_LICENSES.txt"))
       problems.push(`${p.tarball} has no THIRD_PARTY_LICENSES.txt`);
-    natives.set(target, { version: p.version, sha256: sha256(bin.bytes) });
+    natives.set(target, { version: p.version, sha256: sha256(bin.bytes), where: "the plan packs" });
   }
   const browser = plan.find((p) => p.name === BROWSER);
   if (!browser) {
     if (natives.size) problems.push(`the plan has native packages without ${BROWSER}, which records their digests`);
     return problems;
   }
-  if (natives.size && natives.size !== TARGETS.length)
-    problems.push(`the plan has ${natives.size} of the ${TARGETS.length} native packages`);
+  const manifest = fromTarball(join(out, browser.tarball), "package.json");
+  const optional = manifest ? (JSON.parse(manifest.bytes.toString("utf8")).optionalDependencies ?? {}) : {};
+  const needed = TARGETS.filter((t) => packageName(t) in optional);
+  for (const t of natives.keys())
+    if (!needed.includes(t))
+      problems.push(`${browser.tarball} does not depend on ${packageName(t)}, which the plan packs`);
   const file = fromTarball(join(out, browser.tarball), "dist/native.json");
   const recorded = file ? (JSON.parse(file.bytes.toString("utf8"))["turno-input"] ?? {}) : undefined;
   if (!recorded) return [...problems, `${browser.tarball} has no dist/native.json`];
   for (const target of TARGETS) {
-    const want = natives.get(target);
     const got = recorded[target];
-    if (!want && !got) continue;
-    if (!want) problems.push(`${browser.tarball} records ${target}, which the plan does not pack`);
+    if (!needed.includes(target)) {
+      if (got) problems.push(`${browser.tarball} records ${target}, a package it does not depend on`);
+      continue;
+    }
+    const version = optional[packageName(target)];
+    let want = natives.get(target);
+    if (!want) {
+      const tarball = published(packageName(target), version);
+      const bin = tarball && fromTarball(tarball, "bin/turno-input");
+      if (bin) want = { version, sha256: sha256(bin.bytes), where: "npm has" };
+    }
+    if (!want) problems.push(`${packageName(target)}@${version} is neither in the plan nor on npm with its binary`);
     else if (!got) problems.push(`${browser.tarball} does not record ${target}`);
     else if (got.sha256 !== want.sha256 || got.version !== want.version || want.version !== browser.version)
       problems.push(
-        `${browser.tarball} records ${target} as ${got.version} ${got.sha256}, the plan packs ${want.version} ${want.sha256}`,
+        `${browser.tarball} records ${target} as ${got.version} ${got.sha256}, ${want.where} ${want.version} ${want.sha256}`,
       );
   }
   return problems;

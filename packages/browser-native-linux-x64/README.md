@@ -12,7 +12,7 @@ on a matching machine.
 - `THIRD_PARTY_LICENSES.txt`: the license texts of the Rust standard library and of every crate
   linked into the binary.
 
-turno-browser runs the binary only when its SHA-256 equals the one recorded in turno-browser's own
+turno-browser accepts the binary only when its SHA-256 equals the one recorded in turno-browser's own
 package at release time, and only from a package whose version equals turno-browser's.
 `turno-browser doctor` reports whether it is present and whether that check passes.
 

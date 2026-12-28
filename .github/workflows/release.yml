@@ -292,17 +292,24 @@ jobs:
       # After the checkout, so pnpm is the version that tree's packageManager names.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      # The native job's binaries into their packages, when this release has them: each built
-      # from this commit, with the digest its build recorded (native-dist.mjs stage checks it,
-      # and release-plan.mjs checks the packed tarballs against turno-browser's native.json).
+      # The turno-input binaries into their packages, whenever this release has turno-browser
+      # (whose native.json records them) or a native package: a native package already on npm at
+      # its version (a release that stopped after publishing it, run again) from npm's tarball,
+      # the others from the native job's builds of this commit, with the digest each recorded
+      # (native-dist.mjs stage). release-plan.mjs then checks the packed tarballs against
+      # turno-browser's native.json.
       - id: native
         env:
           PACKAGES: ${{ steps.commit.outputs.packages }}
         run: |
-          if jq -e 'any(.[]?; .name | startswith("turno-browser-native-"))' <<<"${PACKAGES:-[]}" >/dev/null; then
+          packages=${PACKAGES:-[]}
+          if jq -e 'any(.[]?; .name == "turno-browser" or (.name | startswith("turno-browser-native-")))' <<<"$packages" >/dev/null; then
             echo "stage=true" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.native.outputs.stage == 'true'
+          if jq -e 'any(.[]?; .name | startswith("turno-browser-native-"))' <<<"$packages" >/dev/null; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.native.outputs.built == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: turno-input-*
@@ -311,13 +318,18 @@ jobs:
         if: steps.native.outputs.stage == 'true'
         env:
           SHA: ${{ steps.commit.outputs.sha }}
+          BUILT: ${{ steps.native.outputs.built }}
         run: |
-          for commit in "$RUNNER_TEMP"/native/turno-input-*/commit; do
-            if [ "$(cat "$commit")" != "$SHA" ]; then
-              echo "$commit: built from $(cat "$commit"), this job packs $SHA" >&2
-              exit 1
-            fi
-          done
+          mkdir -p "$RUNNER_TEMP/native"
+          if [ "$BUILT" = true ]; then
+            for target in linux-x64 linux-arm64; do
+              commit="$RUNNER_TEMP/native/turno-input-$target/commit"
+              if [ ! -f "$commit" ] || [ "$(cat "$commit")" != "$SHA" ]; then
+                echo "turno-input-$target: not built from $SHA" >&2
+                exit 1
+              fi
+            done
+          fi
           node scripts/native-dist.mjs stage "$RUNNER_TEMP/native"
       # turno-core resolves through its dist/ exports, so the packages are built before the
       # type check, as in ci.yml.

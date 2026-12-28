@@ -83,7 +83,7 @@ export const DOCTOR_CHECKS = [
     source: BROWSER,
     match: "turno-input refused",
     title: "turno-browser refuses its turno-input binary",
-    why: "On Linux, turno-browser takes turno-input from its optional package turno-browser-native-linux-x64 or -arm64, and runs it only when that package has turno-browser's version and the binary has the SHA-256 the release recorded in turno-browser itself. A package left from another version, a partial install or a changed file fails that check, so the binary is not run.",
+    why: "On Linux, turno-browser takes turno-input from its optional package turno-browser-native-linux-x64 or -arm64, and accepts it only when that package has turno-browser's version and the binary has the SHA-256 the release recorded in turno-browser itself. A package left from another version, a partial install, a changed file or one this user cannot read fails that check, so turno-browser does not use the binary.",
   },
   {
     id: "browser-display-not-set",

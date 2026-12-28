@@ -79,8 +79,7 @@ try {
       continue;
     }
     const own = await stagePackage(values.from, join(work, `stage-${target}`), NATIVE[target]);
-    const native = join(own, "node_modules", `turno-browser-native-${target}`, "bin", "turno-input");
-    console.log(`${target}: ${existsSync(native) ? `turno-input ${statSync(native).size} bytes` : "no turno-input in this version"}`);
+    checkNative(own, target);
     const ownPayload = join(work, `payload-${target}.zip`);
     await writePayload(own, ownPayload);
     files.push(await buildTarget(target, own, ownPayload, version));
@@ -89,6 +88,30 @@ try {
   for (const f of [...files, join(out, "SHA256SUMS")]) console.log(`${basename(f)}  ${statSync(f).size} bytes`);
 } finally {
   rmSync(work, { recursive: true, force: true });
+}
+
+/**
+ * When the staged turno-browser records a turno-input digest for `target` (dist/native.json),
+ * npm must have installed that native package with that binary: npm leaves out an optional
+ * dependency it failed to fetch, and the executable would then ship without it. A version from
+ * before the native packages records none, and is built as before.
+ */
+function checkNative(stage, target) {
+  const browser = join(stage, "node_modules", "turno-browser");
+  const file = join(browser, "dist", "native.json");
+  const want = existsSync(file) ? JSON.parse(readFileSync(file, "utf8"))["turno-input"]?.[target] : undefined;
+  if (!want) {
+    console.log(`${target}: this turno-browser records no turno-input`);
+    return;
+  }
+  const name = `turno-browser-native-${target}`;
+  const bin = [join(stage, "node_modules", name), join(browser, "node_modules", name)]
+    .map((dir) => join(dir, "bin", "turno-input"))
+    .find((f) => existsSync(f));
+  if (!bin) fail(`${target}: npm did not install ${name}, which turno-browser records`);
+  if (sha256(readFileSync(bin)) !== want.sha256)
+    fail(`${target}: ${bin} does not have the SHA-256 turno-browser records`);
+  console.log(`${target}: turno-input ${statSync(bin).size} bytes, sha256 ${want.sha256}`);
 }
 
 function fail(message) {

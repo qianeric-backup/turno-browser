@@ -6,7 +6,7 @@
 //   node scripts/release-smoke.mjs <prefix> start      the CLI and the MCP server start
 //   node scripts/release-smoke.mjs <prefix> critical   navigate, snapshot, read, type, click, login
 //   node scripts/release-smoke.mjs <prefix> native     turno-input came with turno-browser and checks out
-//                                                     (when release/plan.json has the native packages)
+//                                                     (when release/plan.json has turno-browser or them)
 // Login reads an invented credential from a vault kept in files of the throwaway HOME, through a
 // secret helper (TURNO_SECRET_STORE=command:), never from a Keychain or the Secret Service. The
 // expected version is packages/browser/package.json of the checkout, the version commit.
@@ -139,8 +139,8 @@ async function critical() {
  */
 async function native() {
   const plan = JSON.parse(readFileSync("release/plan.json", "utf8"));
-  if (!plan.some((p) => p.name.startsWith("turno-browser-native-"))) {
-    console.log("ok no native package in this release");
+  if (!plan.some((p) => p.name === "turno-browser" || p.name.startsWith("turno-browser-native-"))) {
+    console.log("ok neither turno-browser nor a native package in this release");
     return;
   }
   const { nativeHelper } = await import(pathToFileURL(join(pkgDir, "dist", "native.js")).href);

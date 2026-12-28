@@ -239,7 +239,7 @@ to `main`, in these jobs:
    the binaries into `packages/browser-native-linux-*`. turno-browser's prepack then records
    their versions and digests in its `dist/native.json`, and `release-plan.mjs` stops when a
    packed native package has no executable binary or turno-browser's record disagrees with the
-   native tarballs of the same plan. turno-browser runs a binary only when its package has its
+   native tarballs of the same plan. turno-browser accepts a binary only when its package has its
    version and the bytes have the recorded digest (`packages/browser/src/native.ts`);
    `turno browser doctor` reports it on Linux. The smoke on Linux x64 checks that npm installed
    the native package with turno-browser and that it checks out.
