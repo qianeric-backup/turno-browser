@@ -276,13 +276,19 @@ describe("with the agent's browser opted out", () => {
   it("registrations with the server's own on/off options keep the default", async () => {
     addIdentity("work", sb.env);
     addIdentity("eq", sb.env);
+    addIdentity("strict", sb.env);
+    addIdentity("loose", sb.env);
     register({
       "browser-work": { args: ["--identity", "work", "--nearest", "on"] },
       "browser-eq": { args: ["--identity", "eq", "--nearest=off", "--headless"] },
+      "browser-strict": { args: ["--identity", "strict", "--strict-captures", "on"] },
+      "browser-loose": { args: ["--identity", "loose", "--strict-captures=off", "--headless"] },
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     expect(await identityLaunches("work")).toEqual([true, true, true, true]);
     expect(await identityLaunches("eq")).toEqual([true, true, true, true]);
+    expect(await identityLaunches("strict")).toEqual([true, true, true, true]);
+    expect(await identityLaunches("loose")).toEqual([true, true, true, true]);
     expect(stderr.mock.calls.filter(([t]) => String(t).includes("could not be read"))).toEqual([]);
   });
 
