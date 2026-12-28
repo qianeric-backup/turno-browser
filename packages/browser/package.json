@@ -64,6 +64,10 @@
     "tldts": "7.6.7",
     "turno-core": "workspace:*"
   },
+  "optionalDependencies": {
+    "turno-browser-native-linux-arm64": "workspace:*",
+    "turno-browser-native-linux-x64": "workspace:*"
+  },
   "devDependencies": {
     "@simplewebauthn/server": "14.1.0",
     "@types/node": "^26.6.6",
