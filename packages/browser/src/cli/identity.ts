@@ -61,6 +61,7 @@ import {
 } from "../extensions.js";
 import { type ServerView, megabytes, serverViews } from "../runtime-stats.js";
 import { nearestSetting } from "../nearest.js";
+import { changeWaitsSetting } from "../step-wait.js";
 
 /** `show --json` (`turno identity show browser:<id> --json` in turno). */
 export const SHOW_JSON = jsonOutput([
@@ -79,6 +80,7 @@ export const SHOW_JSON = jsonOutput([
   "sessionCookies",
   "servers",
   "nearest",
+  "changeWaits",
 ]);
 /** `set --json`: what changed, or would. */
 export const SET_JSON = jsonOutput(["id", "settingsFile", "dryRun", "changes", "settings"]);
@@ -828,6 +830,8 @@ export function serverLine(s: ServerView): string {
   }
   if (Array.isArray(s.on) && s.on.includes("nearest"))
     parts.push("nearest elements listed under a not-found error (--nearest on)");
+  if (Array.isArray(s.on) && s.on.includes("change-waits"))
+    parts.push("person steps wait for changes (--change-waits on)");
   if (s.memory)
     parts.push(
       `${megabytes(s.memory.totalBytes)} ${s.memory.metric.toUpperCase()} in ${s.memory.processes} process${
@@ -873,6 +877,7 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
   // `--nearest` of the mcp.toml servers that run this identity, when the host reads mcp.toml.
   const served = c.host.servers?.(io.env).filter((v) => v.identity === id);
   const nearestOn = served?.filter((v) => nearestSetting(v.nearest, {})).map((v) => v.name);
+  const changeWaitsOn = served?.filter((v) => changeWaitsSetting(v.changeWaits, {})).map((v) => v.name);
   if (bool(p, "json")) {
     emit(io, p, SHOW_JSON, {
       id: `browser:${id}`,
@@ -892,6 +897,7 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
         : null,
       servers,
       nearest: nearestOn ? { on: nearestOn.length > 0, servers: nearestOn } : null,
+      changeWaits: changeWaitsOn ? { on: changeWaitsOn.length > 0, servers: changeWaitsOn } : null,
     });
     return Exit.ok;
   }
@@ -1042,6 +1048,13 @@ export function show(c: Ctx, id: string, args: string[], io: Io): number {
       nearestOn.length
         ? `on in ${nearestOn.map((n) => `[server.${n}]`).join(", ")}: a not-found error lists the nearest elements`
         : s.muted("off (--nearest on in the server's args lists the nearest elements under a not-found error)"),
+    ]);
+  if (changeWaitsOn)
+    rows.push([
+      "change waits",
+      changeWaitsOn.length
+        ? `on in ${changeWaitsOn.map((n) => `[server.${n}]`).join(", ")}: person steps wait for changes the page reports`
+        : s.muted("off (--change-waits on in the server's args: person steps wait for changes, not a 150 ms poll)"),
     ]);
   io.out(s.bold(`browser:${id}`));
   const width = Math.max(...rows.map(([k]) => k.length));

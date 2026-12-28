@@ -218,7 +218,7 @@ import {
   optInTools,
   parseArguments,
 } from "./tools.js";
-import { DEFAULT_STEP_WAIT_MS, type OpenStep, StepTable } from "./step-wait.js";
+import { DEFAULT_STEP_WAIT_MS, type OpenStep, StepTable, changeWaitsSetting } from "./step-wait.js";
 import { type SnapshotForm, compactResultText, compactSnapshot, snapshotForm } from "./snapshot-compact.js";
 import { SnapshotDeltas } from "./snapshot-delta.js";
 import {
@@ -347,6 +347,8 @@ export interface HostOptions {
   snapshot?: SnapshotForm;
   /** `--nearest`: candidates under a "not found" error; default: `TURNO_BROWSER_NEAREST`, else off. */
   nearest?: boolean;
+  /** `--change-waits`: person steps wait for changes; default: `TURNO_BROWSER_CHANGE_WAITS`, else off. */
+  changeWaits?: boolean;
 }
 
 export interface Host {
@@ -1224,6 +1226,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       snapshotForm: SnapshotForm;
       /** Candidates under a "not found" error (`nearest.ts`). */
       nearest: boolean;
+      /** Person steps wait for changes instead of a 150 ms poll (`human-step.ts`). */
+      changeWaits: boolean;
       /** The server's own `--caps`, when given: then it is the whole list. */
       caps?: readonly string[];
       /** What the environment offers natural language actions (`act-chain.ts`). */
@@ -1830,7 +1834,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       governor.start();
       if (identity) {
         const stats = runtimeReport(identity.id, identity.env);
-        stats.options(this.host.nearest ? ["nearest"] : []);
+        stats.options([...(this.host.nearest ? ["nearest"] : []), ...(this.host.changeWaits ? ["change-waits"] : [])]);
         const tabs = governor;
         report = () => {
           const navigated = tabs.lastNavigation();
@@ -4443,6 +4447,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
             by: "a passkey prompt",
             cue: "passkey",
             settle,
+            changes: this.host.changeWaits,
             locale,
             banner: { title: strings.title, hint: strings.hint },
             window: !headless && !launched.userBrowser,
@@ -4526,6 +4531,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     const stop = new AbortController();
     const run = runStep(params, {
       ...(banner ? { banner } : {}),
+      changes: this.host.changeWaits,
       page,
       watch: this.watch,
       guard: this.host.guard,
@@ -5786,6 +5792,7 @@ export function createHost(options: HostOptions): Host {
     pressure: options.memory ?? memoryPressureProbe(),
     snapshotForm: options.snapshot ?? snapshotForm(),
     nearest: options.nearest ?? nearestSetting(undefined),
+    changeWaits: options.changeWaits ?? changeWaitsSetting(undefined),
     ...(given ? { caps: given } : {}),
     ...(live ? { live } : {}),
     ...(options.identity ? { identity: options.identity } : {}),
@@ -6120,6 +6127,8 @@ export async function runHost(
     live?: LiveFlags;
     /** `--nearest`, resolved with `TURNO_BROWSER_NEAREST` (`nearestSetting`). */
     nearest?: boolean;
+    /** `--change-waits`, resolved with `TURNO_BROWSER_CHANGE_WAITS` (`changeWaitsSetting`). */
+    changeWaits?: boolean;
     /**
      * Serves the host instead of stdio or `--port` (`--background`). Such a server has no client
      * on stdin, so upstream's watchdog, which exits when stdin closes, is not installed.
@@ -6128,7 +6137,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live, nearest } = options;
+  const { identity, tuning, engineFlags, live, nearest, changeWaits } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -6150,6 +6159,7 @@ export async function runHost(
       ...(engineFlags ? { engineFlags } : {}),
       ...(live ? { live } : {}),
       ...(nearest !== undefined ? { nearest } : {}),
+      ...(changeWaits !== undefined ? { changeWaits } : {}),
     });
     if (serveWith) await serveWith(host);
     else await serve(host);

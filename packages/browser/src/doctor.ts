@@ -79,6 +79,7 @@ import {
 } from "./agent-mcp.js";
 import { vaultItem, vaultSite, vaultSummary } from "./vault.js";
 import { NEAREST_MS, nearestSetting } from "./nearest.js";
+import { changeWaitsSetting } from "./step-wait.js";
 
 /**
  * `turno browser doctor`: what a browser identity needs to work, one check per row,
@@ -189,6 +190,8 @@ export interface ServedIdentity {
   sharing?: string;
   /** `--nearest` in the server's args, else TURNO_BROWSER_NEAREST in its env (`nearest.ts`). */
   nearest?: string;
+  /** `--change-waits` in the server's args, else TURNO_BROWSER_CHANGE_WAITS in its env (`step-wait.ts`). */
+  changeWaits?: string;
   /** The server's arguments and environment, as mcp.toml gives them: login and the session commands read its config from them. */
   args?: readonly string[];
   env?: Readonly<Record<string, string>>;
@@ -532,6 +535,11 @@ function servingRows(id: string, settings: IdentitySettings | undefined, servers
       out.push({
         level: "info",
         text: `[server.${server.name}] in mcp.toml lists the elements nearest to a target that is not on the page under its error (--nearest on): one page snapshot of at most ${NEAREST_MS} ms on that error`,
+      });
+    if (changeWaitsSetting(server.changeWaits, {}))
+      out.push({
+        level: "info",
+        text: `[server.${server.name}] in mcp.toml has person steps wait for changes the page reports instead of a 150 ms poll (--change-waits on)`,
       });
     if (server.scope === "session") continue;
     const sharing = server.sharing ?? settings?.sharing ?? byDefault;
