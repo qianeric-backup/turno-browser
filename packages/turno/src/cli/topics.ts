@@ -82,6 +82,10 @@ const ENVIRONMENT: readonly { title: string; rows: readonly (readonly [string, s
         "on: an error for a target that is not on the page also lists up to 3 elements of the page now with a similar role and name, each with its ref, from one page snapshot of at most 500 ms; never a field's value (default: off; turno-browser-mcp --nearest wins)",
       ],
       [
+        "TURNO_BROWSER_PROVENANCE",
+        "on: a call that opens an address says, in one line with the origin only, when the address's host first appeared in page content and is not one of the identity's sites or a page the session opened, or when it carries over 64 characters of query and fragment to such a host; the call runs either way (default: off; turno-browser-mcp --provenance wins)",
+      ],
+      [
         "TURNO_BROWSER_PAGE_SCRIPTS",
         "on: turno-browser also lists browser_evaluate_page, which runs a function in the page's own context, where its globals and functions are (default: off; an identity with consent lists it too)",
       ],

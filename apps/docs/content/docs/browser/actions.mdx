@@ -387,6 +387,33 @@ back without the list. Names are compared by their pairs of letters, over their 
 characters, and only role, name and ref are shown, never the value of a field. It is off by
 default; `turno browser doctor` and `turno browser show <id>` say when a server has it on.
 
+### Where an address came from
+
+With `--provenance on` in the server's args (or `TURNO_BROWSER_PROVENANCE=on` in its
+environment), a call that opens an address (`browser_navigate`, `browser_tabs` with a new tab's
+URL, and the same two inside `browser_batch`) also says, under its result, when the address's
+host first appeared in page content the session was shown and is not one of the identity's
+sites or a page the session opened:
+
+```
+### Provenance
+https://collect.example.net first appeared in page content and is not one of this identity's sites or a page this session opened.
+```
+
+It also says when an address carries more than 64 characters of query and fragment to such a
+host. It is a warning only: the call runs as asked. The line names the origin, never the
+address's path or query.
+
+The server keeps, for each session, the hosts the results it returned named (as a URL or a bare
+host name), the hosts the session opened by address with no warning, and the hosts its tab
+reached that no page had named before, such as a sign-in page a site sends to. It keeps hosts
+only, never page text, and a capped number of them; they go when the session ends. The
+identity's sites are the hosts of its vault and, with a policy, its allowed domains; a host the
+policy does not allow gets no line, because the policy refuses the navigation. A host from page
+content is named once; a long query to it is said each time. A page the session reached by
+clicking a link, and code a script runs, are not checked. It is off by default; `turno browser
+doctor` and `turno browser show <id>` say when a server has it on.
+
 ### Dialogs and calls that do not finish
 
 A page that shows a dialog (`alert`, `confirm`, `prompt`) runs no script until it is answered.

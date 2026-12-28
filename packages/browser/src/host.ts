@@ -135,6 +135,7 @@ import {
   type IdentityPolicy,
   blockedMessage,
   disabledTools,
+  hostAllowed,
   hostPatterns,
   policyEngineClash,
   policyRefusal,
@@ -231,6 +232,14 @@ import {
   SeenRefs,
   wantedOf,
 } from "./nearest.js";
+import {
+  type OwnSites,
+  PROVENANCE_HEADING,
+  ProvenanceLedger,
+  addressesOf,
+  provenanceSetting,
+  warningLine,
+} from "./provenance.js";
 import { CallClock, type CallPhase, currentClock, resultTokens, timed, withClock, withLastText } from "./timing.js";
 import { type Tuning, type TuningFlags, resolveTuning } from "./tuning.js";
 import { type Palette, paletteOf } from "./presence.js";
@@ -241,6 +250,7 @@ import {
   type VaultSite,
   originAllowed,
   vaultHasSites,
+  vaultHosts,
   vaultHostsWithoutTotp,
   vaultTotpHosts,
 } from "./vault.js";
@@ -347,6 +357,8 @@ export interface HostOptions {
   snapshot?: SnapshotForm;
   /** `--nearest`: candidates under a "not found" error; default: `TURNO_BROWSER_NEAREST`, else off. */
   nearest?: boolean;
+  /** `--provenance`: a warning on a destination from page content; default: `TURNO_BROWSER_PROVENANCE`, else off. */
+  provenance?: boolean;
 }
 
 export interface Host {
@@ -1130,6 +1142,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   private readonly deltas = new SnapshotDeltas();
   /** The refs each session was shown, for the candidates under a not-found error (`nearest.ts`). */
   private readonly seenRefs = new SeenRefs();
+  /** Where each session's destinations came from, for the warning under a call (`provenance.ts`). */
+  private readonly provenance = new ProvenanceLedger();
   /** When the sensitive fields of a page were last read (a snapshot reads them too). */
   private readonly fieldsRead = new WeakMap<Page, number>();
   /** The dialogs each page shows, oldest first, for the call watchdog's answer (`call-watchdog.ts`). */
@@ -1224,6 +1238,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       snapshotForm: SnapshotForm;
       /** Candidates under a "not found" error (`nearest.ts`). */
       nearest: boolean;
+      /** A warning on a destination from page content (`provenance.ts`). */
+      provenance: boolean;
       /** The server's own `--caps`, when given: then it is the whole list. */
       caps?: readonly string[];
       /** What the environment offers natural language actions (`act-chain.ts`). */
@@ -1830,7 +1846,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
       governor.start();
       if (identity) {
         const stats = runtimeReport(identity.id, identity.env);
-        stats.options(this.host.nearest ? ["nearest"] : []);
+        stats.options([...(this.host.nearest ? ["nearest"] : []), ...(this.host.provenance ? ["provenance"] : [])]);
         const tabs = governor;
         report = () => {
           const navigated = tabs.lastNavigation();
@@ -2645,6 +2661,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
         trace,
         this.sealed(errorResult(refused, !!(args._meta as { json?: boolean } | undefined)?.json)),
       );
+    // Checked before the call, against what the session was shown before it (`provenance.ts`).
+    const destinations = this.host.provenance ? this.provenanceWarnings(session ?? DIRECT_SESSION, name, args) : [];
     let result = await this.callLive(name, args, signal, session, sample, progress, trace);
     this.pending("the checks turno runs on the page after the call");
     calls.getStore()?.limit?.scriptReturned();
@@ -2660,6 +2678,8 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     }
     // Every ref the session is shown, a failed batch's snapshot and a list of nearest elements too.
     if (this.host.nearest) this.seenRefs.saw(session ?? DIRECT_SESSION, textOf(result));
+    if (this.host.provenance)
+      result = await this.withProvenance(session ?? DIRECT_SESSION, name, args, result, destinations);
     if (this.touchesBrowser(name)) {
       // A person step is the person's time, not the agent's run.
       if (name === HUMAN_STEP_TOOL) this.runs.reset();
@@ -4902,6 +4922,54 @@ class SessionBackend extends EventEmitter implements ServerBackend {
   }
 
   /**
+   * The warning lines for the addresses a call is about to open (`provenance.ts`). The one place a
+   * confirmation from the person could later be asked; today the call runs either way.
+   */
+  private provenanceWarnings(session: string, name: string, args: Record<string, unknown>): string[] {
+    const addresses = addressesOf(name, args);
+    if (!addresses.length) return [];
+    const { identity, policy } = this.host;
+    const patterns = hostPatterns(policy);
+    let vault: Set<string> | undefined;
+    const sites: OwnSites = {
+      own: (url) => {
+        if (patterns && hostAllowed(patterns, url)) return true;
+        vault ??= new Set(identity ? (vaultHosts(identity.id, identity.env) ?? []) : []);
+        return vault.has(url.hostname.toLowerCase());
+      },
+      allowed: (url) => !patterns || hostAllowed(patterns, url),
+    };
+    return this.provenance.check(session, addresses, sites).map(warningLine);
+  }
+
+  /**
+   * The provenance warnings under a call's result, a failed one too (the request may have left),
+   * and the ledger told where the session's tab is now and which hosts the result named.
+   */
+  private async withProvenance(
+    session: string,
+    name: string,
+    args: Record<string, unknown>,
+    result: ToolResult,
+    warnings: readonly string[],
+  ): Promise<ToolResult> {
+    if (this.touchesBrowser(name)) {
+      const page = await this.currentPageOf(session).catch(() => undefined);
+      let address: string | undefined;
+      try {
+        address = page && !page.isClosed() ? page.url() : undefined;
+      } catch {
+        address = undefined;
+      }
+      this.provenance.landedOn(session, address);
+    }
+    this.provenance.saw(session, textOf(result));
+    if (!warnings.length) return result;
+    const json = !!(args._meta as { json?: boolean } | undefined)?.json;
+    return withTrailer(result, PROVENANCE_HEADING, warnings.join("\n"), "provenance", json);
+  }
+
+  /**
    * An error that says a target is not on the page, with the elements of the page now nearest to
    * what the target named (`nearest.ts`), within `NEAREST_MS`. Any other result, a target that
    * names no text, or a page that does not answer in time comes back as it was.
@@ -4991,6 +5059,7 @@ class SessionBackend extends EventEmitter implements ServerBackend {
     for (const pattern of rules?.keys() ?? []) this.host.agentCode.routeRemoved(session, pattern);
     this.deltas.forget(session);
     this.seenRefs.forget(session);
+    this.provenance.forget(session);
     this.batchHints.forget(session);
     const current = this.current;
     if (!current) return;
@@ -5786,6 +5855,7 @@ export function createHost(options: HostOptions): Host {
     pressure: options.memory ?? memoryPressureProbe(),
     snapshotForm: options.snapshot ?? snapshotForm(),
     nearest: options.nearest ?? nearestSetting(undefined),
+    provenance: options.provenance ?? provenanceSetting(undefined),
     ...(given ? { caps: given } : {}),
     ...(live ? { live } : {}),
     ...(options.identity ? { identity: options.identity } : {}),
@@ -6120,6 +6190,8 @@ export async function runHost(
     live?: LiveFlags;
     /** `--nearest`, resolved with `TURNO_BROWSER_NEAREST` (`nearestSetting`). */
     nearest?: boolean;
+    /** `--provenance`, resolved with `TURNO_BROWSER_PROVENANCE` (`provenanceSetting`). */
+    provenance?: boolean;
     /**
      * Serves the host instead of stdio or `--port` (`--background`). Such a server has no client
      * on stdin, so upstream's watchdog, which exits when stdin closes, is not installed.
@@ -6128,7 +6200,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live, nearest } = options;
+  const { identity, tuning, engineFlags, live, nearest, provenance } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -6150,6 +6222,7 @@ export async function runHost(
       ...(engineFlags ? { engineFlags } : {}),
       ...(live ? { live } : {}),
       ...(nearest !== undefined ? { nearest } : {}),
+      ...(provenance !== undefined ? { provenance } : {}),
     });
     if (serveWith) await serveWith(host);
     else await serve(host);
