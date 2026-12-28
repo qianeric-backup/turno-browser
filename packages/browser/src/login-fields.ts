@@ -45,7 +45,7 @@ async function describe(locator: Locator): Promise<Described | undefined> {
         tag: el.tagName.toLowerCase(),
         type: ((el as HTMLInputElement).type || "text").toLowerCase(),
         multiple: (el as HTMLSelectElement).multiple === true,
-        origin: el.ownerDocument.location.origin,
+        origin: el.ownerDocument.defaultView?.origin ?? "null",
         search: !!el.closest('[role="search" i], search, form[role="search" i]'),
         autocomplete: (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/).filter(Boolean),
       }),

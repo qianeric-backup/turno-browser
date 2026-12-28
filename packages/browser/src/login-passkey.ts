@@ -195,7 +195,7 @@ function autofillReady(page: Page, usable: readonly PasskeyCredential[], authent
 export async function namedElement(page: Page, target: string, site: VaultSite): Promise<Locator> {
   const locator = (/^(f\d+)?e\d+$/.test(target) ? page.getByRef(target) : page.locator(target)).first();
   const origin = await locator
-    .evaluate((el) => el.ownerDocument.location.origin, undefined, { timeout: 2_000 })
+    .evaluate((el) => el.ownerDocument.defaultView?.origin ?? "null", undefined, { timeout: 2_000 })
     .catch(() => undefined);
   if (!origin) throw new VaultError(`${target} is not on the page; take a new snapshot`);
   if (!site.origins.includes(origin))

@@ -529,55 +529,56 @@ describe("humanized typing", () => {
 });
 
 describe("a guarded fill (a vault value)", () => {
-  /** A guard that lets `allowed` keys through, then stops the typing as a moved field does. */
+  /** A pinned field that lets `allowed` keys through, then stops the typing as a moved field does. */
   function guard(allowed: number) {
-    const checks: boolean[] = [];
-    const fills: string[] = [];
+    const log: string[] = [];
+    let keys = 0;
     return {
-      checks,
-      fills,
-      beforeKey: async (atFocus: boolean) => {
-        checks.push(atFocus);
-        if (checks.length > allowed) throw new Error("the field moved");
+      log,
+      beforeKey: async () => {
+        log.push("check");
+        if (++keys > allowed) throw new Error("the field moved");
       },
       fill: async (value: string) => {
-        fills.push(value);
+        log.push(`fill ${value.length}`);
+      },
+      focus: async () => {
+        log.push("focus");
+      },
+      box: async () => ({ x: 400, y: 300, width: 120, height: 40 }),
+      click: async () => {
+        log.push("click");
       },
     };
   }
 
-  it("checks before every key typed at the focus, and stops at the first failed check", async () => {
+  it("clicks and focuses the pinned field, checks before every key, and stops at the first failed check", async () => {
     const { page, locator, input } = setup("light");
-    locator.field = { text: true, focused: true, empty: true };
     const g = guard(3);
     const wrapped = input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g);
     await expect(wrapped.fill("secret")).rejects.toThrow("the field moved");
     expect(page.log.filter((c) => c[0] === "press").map((c) => c[1])).toEqual(["s", "e", "c"]);
-    expect(g.checks).toEqual([true, true, true, true]);
+    expect(g.log).toEqual(["click", "focus", "check", "check", "check", "check"]);
+    // Nothing goes through the locator, which would find its element again.
+    expect(locator.calls).toEqual([]);
   });
 
-  it("checks before every key typed through the element", async () => {
-    const { page, locator, input } = setup("light");
-    // A click that times out: each key goes through the element.
-    locator.field = { text: true, focused: false, empty: true };
-    locator.clickTimesOut = true;
-    const g = guard(2);
-    const wrapped = input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g);
-    await expect(wrapped.fill("abc")).rejects.toThrow("the field moved");
-    expect(locator.calls.filter((c) => c[0] === "press").map((c) => c[1])).toEqual(["a", "b"]);
-    expect(g.checks).toEqual([false, false, false]);
-  });
-
-  it("uses the guard's own fill where typing falls back to Playwright's", async () => {
+  it("writes through the pinned field where typing does not apply", async () => {
     const { page, locator, input } = setup("full");
     const g = guard(0);
     const wrapped = input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g);
     await wrapped.fill("x".repeat(81));
-    locator.field = { text: false, focused: false, empty: true };
-    await wrapped.fill("2026-11-18");
-    expect(g.fills).toEqual(["x".repeat(81), "2026-11-18"]);
-    expect(locator.calls.some((c) => c[0] === "fill")).toBe(false);
+    expect(g.log).toEqual(["fill 81"]);
+    expect(locator.calls).toEqual([]);
     expect(page.log).toEqual([]);
+  });
+
+  it("writes through the pinned field with humanize off", async () => {
+    const { page, locator, input } = setup("off");
+    const g = guard(0);
+    await input.wrapLocator(locator as unknown as Locator, page as unknown as Page, g).fill("abc");
+    expect(g.log).toEqual(["fill 3"]);
+    expect(locator.calls).toEqual([]);
   });
 });
 

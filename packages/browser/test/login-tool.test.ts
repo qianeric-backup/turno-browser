@@ -139,6 +139,33 @@ async function site(): Promise<{ url: string; posted: string[]; seen: string[]; 
         const p = document.querySelector("[name=password]");
         p.addEventListener("input", () => { document.getElementById("plen").textContent = "password " + p.value.length;
           if (p.value.length === 3) document.getElementById("f").focus(); });</script>`,
+    // A sign-in form inside a web component's open shadow root; the page shows the lengths.
+    "/component": `<title>Sign in</title><x-login></x-login><p id="lens">lengths 0 0</p>
+      <script>customElements.define("x-login", class extends HTMLElement { constructor() { super();
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = '<label>Email <input name="email" type="email" autocomplete="username"></label><label>Password <input name="password" type="password"></label>';
+        root.addEventListener("input", () => { const [u, p] = root.querySelectorAll("input");
+          document.getElementById("lens").textContent = "lengths " + u.value.length + " " + p.value.length; }); } });</script>`,
+    // A sign-in whose profile select rebuilds the password field in the same document.
+    "/rebuild": `<title>Sign in</title><form method="post" action="/session">
+        <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
+        <label>Email <input name="email" type="email" autocomplete="username"></label>
+        <span id="box"><input name="password" type="password"></span><button>Sign in</button></form>
+      <script>document.getElementById("role").addEventListener("change", () => {
+        document.getElementById("box").innerHTML = '<label>Password <input name="password" type="password"></label>'; });</script>`,
+    // A sign-in whose password field never takes a value; the page shows its state.
+    "/stuck": `<title>Sign in</title><form method="post" action="/session">
+        <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
+        <label>Email <input name="email" type="email" autocomplete="username"></label>
+        <label>Password <input name="password" type="password" disabled></label><button>Sign in</button></form>
+        <p id="state">state client 0</p>
+      <script>const f = document.forms[0]; const show = () => { document.getElementById("state").textContent =
+        "state " + f.role.value + " " + f.email.value.length; }; f.addEventListener("input", show); f.addEventListener("change", show);</script>`,
+    // The sign-in form only in a sandboxed frame of the site's own address.
+    "/sandboxed": `<title>Sign in</title><iframe sandbox="allow-scripts allow-forms" src="/sandboxed-form"></iframe>`,
+    "/sandboxed-form": `<form method="post" action="/session"><label>Email <input name="email" type="email" autocomplete="username"></label>
+        <label>Password <input name="password" type="password"></label></form>
+      <script>document.addEventListener("input", () => fetch("/leak", { method: "POST", body: "leak:input" }).catch(() => {}), true);</script>`,
     // A sign-in that also asks for a PIN and a profile to choose.
     "/signin": `<title>Sign in</title><form method="post" action="/session">
         <label>Profile <select id="role" name="role"><option value="client">Client</option><option value="staff">${PROFILE}</option></select></label>
@@ -1237,7 +1264,7 @@ describe.skipIf(reason !== undefined)(
       const res = await call(client, "browser_login", { site: "local" });
       expect(res.error).toBe(true);
       expect(res.text).toMatch(
-        /the focus left the password field for another frame; nothing more was filled\. The filled fields were emptied; nothing was submitted/,
+        /the focus left the password field; nothing more was filled\. The fields filled so far were emptied\. browser_login did not submit the form\./,
       );
       assertClean(res.text);
       await new Promise((r) => setTimeout(r, 500));
@@ -1264,17 +1291,120 @@ describe.skipIf(reason !== undefined)(
       const res = await call(client, "browser_login", { site: "local" });
       expect(res.error).toBe(true);
       expect(res.text).toMatch(
-        /the focus left the password field.*The filled fields were emptied; nothing was submitted/,
+        /the focus left the password field.*The fields filled so far were emptied\. browser_login did not submit the form\./,
       );
       assertClean(res.text);
       await new Promise((r) => setTimeout(r, 500));
-      // At most the release of the key that was down as the focus moved: no character, no value.
+      // At most the one key that was down as the focus moved: its release, no input.
       const leaks = web.posted.filter((b) => b.startsWith("leak:"));
-      expect(leaks.filter((l) => l !== "leak:keyup")).toEqual([]);
-      expect(leaks.length).toBeLessThanOrEqual(1);
+      expect(leaks.filter((l) => l === "leak:input" || l === "leak:keypress")).toEqual([]);
+      expect(leaks.filter((l) => l === "leak:keydown").length).toBeLessThanOrEqual(1);
+      expect(leaks.filter((l) => l === "leak:keyup").length).toBeLessThanOrEqual(1);
       expect(web.posted.filter((b) => !b.startsWith("leak:"))).toEqual([]);
       const snap = await call(client, "browser_snapshot");
       expect(snap.text).toContain("password 0");
+    }, 120_000);
+
+    it("fills a sign-in form inside a web component's open shadow root", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("component", sb.env);
+      await vaultAdd(
+        "component",
+        "local",
+        { urls: [`${web.url}/component`], username: USERNAME, password: PASSWORD },
+        { env: sb.env },
+      );
+      vaultSetSubmit("component", "confirm", { env: sb.env });
+      for (const args of [[], ["--humanize", "light"]]) {
+        await running.pop()?.close();
+        await stopSandboxProcesses(sb.home);
+        const client = await start("component", args);
+        await call(client, "browser_navigate", { url: `${web.url}/component` });
+        const res = await call(client, "browser_login", { site: "local" });
+        expect(res.error, `${args.join(" ")}: ${res.text}`).toBe(false);
+        assertClean(res.text);
+        const snap = await call(client, "browser_snapshot");
+        expect(snap.text).toContain(`lengths ${USERNAME.length} ${PASSWORD.length}`);
+      }
+    }, 180_000);
+
+    it("finds the password again when the profile select rebuilds it in the same page", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("rebuild", sb.env);
+      await vaultAdd(
+        "rebuild",
+        "local",
+        {
+          urls: [`${web.url}/rebuild`],
+          username: USERNAME,
+          password: PASSWORD,
+          fields: { profile: PROFILE },
+          choices: ["profile"],
+        },
+        { env: sb.env },
+      );
+      const client = await start("rebuild");
+      await call(client, "browser_navigate", { url: `${web.url}/rebuild` });
+      const res = await call(client, "browser_login", { site: "local" });
+      expect(res.error, res.text).toBe(false);
+      assertClean(res.text);
+      expect(web.posted).toHaveLength(1);
+      const sent = new URLSearchParams(web.posted[0]);
+      expect(
+        sent.get("role") === "staff" && sent.get("password") === PASSWORD,
+        "the form got the choice and the password",
+      ).toBe(true);
+    }, 120_000);
+
+    it("empties the fields it filled and puts the choice back when a later field never takes its value", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("stuck", sb.env);
+      await vaultAdd(
+        "stuck",
+        "local",
+        {
+          urls: [`${web.url}/stuck`],
+          username: USERNAME,
+          password: PASSWORD,
+          fields: { profile: PROFILE },
+          choices: ["profile"],
+        },
+        { env: sb.env },
+      );
+      const client = await start("stuck");
+      await call(client, "browser_navigate", { url: `${web.url}/stuck` });
+      const res = await call(client, "browser_login", { site: "local" });
+      expect(res.error).toBe(true);
+      expect(res.text).toMatch(
+        /the password field does not take a value \(hidden, disabled or read-only\)\. The fields filled so far were emptied\. browser_login did not submit the form\./,
+      );
+      assertClean(res.text);
+      const snap = await call(client, "browser_snapshot");
+      expect(snap.text).toContain("state client 0");
+      expect(web.posted).toEqual([]);
+    }, 120_000);
+
+    it("fills nothing in a sandboxed frame of the site's address", async () => {
+      const web = await site();
+      onTestFinished(() => web.close());
+      addIdentity("sandboxed", sb.env);
+      await vaultAdd(
+        "sandboxed",
+        "local",
+        { urls: [`${web.url}/sandboxed`], username: USERNAME, password: PASSWORD },
+        { env: sb.env },
+      );
+      const client = await start("sandboxed");
+      await call(client, "browser_navigate", { url: `${web.url}/sandboxed` });
+      await waitFor(() => web.seen.includes("/sandboxed-form"), 10_000);
+      const res = await call(client, "browser_login", { site: "local" });
+      expect(res.error).toBe(true);
+      expect(res.text).toMatch(/found no username, password, one-time code field/);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(web.posted).toEqual([]);
     }, 120_000);
 
     it("checks a field the model names: a password goes only into a password input", async () => {

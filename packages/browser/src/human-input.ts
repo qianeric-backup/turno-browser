@@ -287,14 +287,17 @@ function fieldState(el: Element): {
 type FieldState = ReturnType<typeof fieldState>;
 
 /**
- * What a vault fill adds to a humanized field (`fill-check.ts`): `beforeKey` runs before every
- * key, and throws to stop the typing when the field is no longer where the value may go
- * (`atFocus`: the key goes to the page's focus, not through the element); `fill` takes the place
- * of Playwright's own fill wherever typing falls back to it.
+ * A vault value's field (`fill-check.ts`), for a humanized fill that goes only through the pinned
+ * element: never a selector found again, never a field the page swapped in. `beforeKey` checks,
+ * before every key, that the field still holds the focus; `fill` writes the whole value into the
+ * element where typing does not apply.
  */
 export interface KeyGuard {
-  beforeKey(atFocus: boolean): Promise<void>;
+  beforeKey(): Promise<void>;
   fill(value: string, options?: Record<string, unknown>): Promise<void>;
+  focus(options?: Record<string, unknown>): Promise<void>;
+  box(): Promise<Box | null>;
+  click(options: { position?: Point; delay?: number; timeout?: number }): Promise<void>;
 }
 
 /** A text field with the focus, and its state. */
@@ -598,7 +601,7 @@ export class HumanInput {
   }
 
   /** Types `text` at the focus, key by key; `pace` scales the `light` delays. */
-  async typeText(page: Page, text: string, level: "light" | "full", pace = 1, guard?: KeyGuard): Promise<void> {
+  async typeText(page: Page, text: string, level: "light" | "full", pace = 1): Promise<void> {
     const chars = [...text];
     const delays = keyDelays(text, level, this.rng, this.persona, pace);
     let held = 0;
@@ -608,10 +611,53 @@ export class HumanInput {
       // The previous key's hold already took part of the gap.
       await this.sleep(Math.max(0, delays[i]! - held));
       held = hold;
-      await guard?.beforeKey(true);
       if (ch === "\n") await page.keyboard.press("Enter", { delay: hold });
       else if (onKeyboard(ch)) await page.keyboard.press(ch, { delay: hold });
       else await page.keyboard.insertText(ch); // no key for it on the layout: like an IME commit
+    }
+  }
+
+  /**
+   * A vault value typed key by key into its pinned field: the pointer travels to the element and
+   * clicks it, the element is focused and its text selected through the guard, and every key is
+   * checked first. A key goes to the page's focus, so a frame that takes the focus between a
+   * check and a key can get that key; the next check stops the typing.
+   */
+  private async typeSecret(
+    page: Page,
+    guard: KeyGuard,
+    value: string,
+    level: "light" | "full",
+    options?: Record<string, unknown>,
+  ): Promise<void> {
+    const box = await guard.box();
+    if (box && box.width >= 1 && box.height >= 1) {
+      const point = pickPoint(box, this.rng);
+      await this.travel(page, point, Math.min(box.width, box.height), level);
+      const timing = clickTiming(level, this.rng);
+      await this.sleep(timing.beforePress);
+      // A click the page intercepts is not retried at another element: the focus below decides.
+      await guard
+        .click({
+          position: { x: point.x - box.x, y: point.y - box.y },
+          delay: timing.press,
+          timeout: PREPARE_TIMEOUT_MS,
+        })
+        .catch(() => {});
+    }
+    await guard.focus(options);
+    if (value === "") return await guard.fill("", options);
+    const chars = [...value];
+    const delays = keyDelays(value, level, this.rng, this.persona);
+    let held = 0;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i]!;
+      const hold = keyHold(level, this.rng);
+      await this.sleep(Math.max(0, delays[i]! - held));
+      held = hold;
+      await guard.beforeKey();
+      if (onKeyboard(ch) && ch !== "\n") await page.keyboard.press(ch, { delay: hold });
+      else await page.keyboard.insertText(ch); // no key for it on the layout: committed as text
     }
   }
 
@@ -709,10 +755,8 @@ export class HumanInput {
     level: "light" | "full",
     empty: boolean,
     options?: Record<string, unknown>,
-    guard?: KeyGuard,
   ): Promise<void> {
     if (!empty) {
-      await guard?.beforeKey(false);
       await locator.press("ControlOrMeta+a", { ...options, delay: keyHold(level, this.rng) });
       if (text === "") return await locator.press("Backspace", { ...options, delay: keyHold(level, this.rng) });
     }
@@ -724,7 +768,6 @@ export class HumanInput {
       const hold = keyHold(level, this.rng);
       await this.sleep(Math.max(0, delays[i]! - held));
       held = hold;
-      await guard?.beforeKey(false);
       if (ch === "\n") await locator.press("Enter", { ...options, delay: hold });
       else if (onKeyboard(ch)) await locator.press(ch, { ...options, delay: hold });
       else await locator.pressSequentially(ch, options); // no key for it on the layout: committed as text
@@ -758,8 +801,8 @@ export class HumanInput {
   }
 
   /**
-   * A humanized view of one of the page's locators. With a `guard` (a vault fill), every key of
-   * its fill is checked first, and its own fill stands in for Playwright's.
+   * A humanized view of one of the page's locators. With a `guard` (a vault value's field), fill
+   * goes only through the guard's pinned element (`typeSecret`).
    */
   wrapLocator(locator: Locator, page: Page, guard?: KeyGuard): Locator {
     const original = locator;
@@ -806,29 +849,28 @@ export class HumanInput {
       },
       fill: async (value: string, options?: Options) => {
         const l = level();
-        const plain = (v: string, o?: Options) => (guard ? guard.fill(v, o) : original.fill(v, o));
-        if (l === "off" || [...value].length > MAX_TYPED) return await plain(value, options);
+        if (guard) {
+          if (l === "off" || [...value].length > MAX_TYPED) return await guard.fill(value, options);
+          return await this.typeSecret(page, guard, value, l, options);
+        }
+        if (l === "off" || [...value].length > MAX_TYPED) return await original.fill(value, options);
         const state = await original
           .evaluate(fieldState, undefined, { timeout: PREPARE_TIMEOUT_MS })
           .catch(() => undefined);
-        if (!state?.text) return await plain(value, options);
+        if (!state?.text) return await original.fill(value, options);
         const field = await this.clickInto(page, original, l, state);
-        if (!field) return await plain(value, options);
-        if (field === "element") return await this.typeThrough(original, value, l, state.empty, options, guard);
+        if (!field) return await original.fill(value, options);
+        if (field === "element") return await this.typeThrough(original, value, l, state.empty, options);
         // The typing budget, decided on the field that has the focus now.
         const quick = this.budgeted(page, field.state);
         if (!field.state.empty) {
           // Typing over a selection replaces it, as fill does.
-          await guard?.beforeKey(true);
           await page.keyboard.press("ControlOrMeta+a", { delay: keyHold(l, this.rng) });
           if (value === "") return await page.keyboard.press("Backspace", { delay: keyHold(l, this.rng) });
         }
         // In a plain search box, longer text is inserted at once, at the focus like a key would be.
-        if (quick && [...value].length > QUICK_TYPED) {
-          await guard?.beforeKey(true);
-          return await page.keyboard.insertText(value);
-        }
-        await this.typeText(page, value, l, quick ? QUICK_PACE : 1, guard);
+        if (quick && [...value].length > QUICK_TYPED) return await page.keyboard.insertText(value);
+        await this.typeText(page, value, l, quick ? QUICK_PACE : 1);
       },
       pressSequentially: async (text: string, options?: Options) => {
         const l = level();
