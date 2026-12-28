@@ -1,5 +1,11 @@
 # turno-fonts
 
+## 0.1.3
+
+### Patch Changes
+
+- 7990c4b: The package metadata points to the wimo-dev/turno-browser repository.
+
 ## 0.1.2
 
 ### Patch Changes
