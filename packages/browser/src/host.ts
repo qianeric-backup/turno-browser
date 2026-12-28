@@ -321,6 +321,7 @@ import type { TurnoNote } from "./notes.js";
 export const SERVER_INFO = { name: "turno-browser", version: PACKAGE_VERSION };
 
 export interface HostOptions {
+  compact?: boolean;
   config: McpConfig;
   cliOptions: Record<string, unknown>;
   /** Turno tools of this host (default: `TURNO_TOOLS`). */
@@ -5835,6 +5836,7 @@ function liveServerFor(
   if (!policy.enabled) return undefined;
   const log = (line: string) => process.stderr.write(`turno-browser-mcp: ${line}\n`);
   const server = new LiveServer({
+    compact: options.compact ?? false,
     identity,
     policy,
     guard,
@@ -6114,6 +6116,7 @@ export async function serve(host: Host, transport?: Transport): Promise<Server |
 export async function runHost(
   args: string[],
   options: {
+    compact?: boolean;
     identity?: IdentityRef;
     tuning?: TuningFlags;
     engineFlags?: EngineFlags;
@@ -6128,7 +6131,7 @@ export async function runHost(
   } = {},
 ): Promise<void> {
   const { utils, core, version } = upstream();
-  const { identity, tuning, engineFlags, live, nearest } = options;
+  const { identity, tuning, engineFlags, live, nearest, compact } = options;
   const serveWith = options.serve;
   const Command = utils.program.constructor;
   const program = new Command().version(`Version ${version}`).name("Playwright MCP");
@@ -6143,6 +6146,7 @@ export async function runHost(
     if ((options.caps as string[] | undefined)?.includes("tracing")) (options.caps as string[]).push("devtools");
     const config = await upstream().tools.resolveCLIConfigForMCP(options);
     const host = createHost({
+      compact: compact ?? false,
       config,
       cliOptions: options,
       ...(identity ? { identity } : {}),
